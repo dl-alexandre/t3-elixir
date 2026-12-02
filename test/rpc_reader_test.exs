@@ -24,6 +24,20 @@ defmodule T3.ReaderFixture.Socket do
           "values" => [%{"kind" => "snapshot", "snapshot" => %{"snapshotSequence" => 12}}]
         })
 
+      # Like the live server on a fresh thread subscription: the snapshot and the
+      # `synchronized` completion marker (and here one event) arrive as separate
+      # frames without waiting for an Ack.
+      %{"_tag" => "Request", "tag" => "orchestration.subscribeThread", "id" => id} ->
+        {:push,
+         Enum.map(
+           [
+             [%{"kind" => "snapshot", "snapshotSequence" => 5}],
+             [%{"kind" => "synchronized"}],
+             [%{"type" => "thread.updated", "sequence" => 6}]
+           ],
+           &{:text, JSON.encode!(%{"_tag" => "Chunk", "requestId" => id, "values" => &1})}
+         ), owner}
+
       %{"_tag" => "Request", "tag" => "watch", "id" => id} ->
         push(owner, %{"_tag" => "Chunk", "requestId" => id, "values" => [%{"kind" => "snapshot"}]})
 
@@ -288,6 +302,96 @@ defmodule T3.RPC.ReaderTest do
     assert_receive {:working, second, {:chunk, :shell, [_]}}
     assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack"}}
     send(second, :finish)
+  end
+
+  defp thread_options(url, owner, callback) do
+    opts(url, owner, callback)
+    |> Keyword.put(:streams, [
+      %{
+        key: :thread,
+        method: "orchestration.subscribeThread",
+        payload: %{"threadId" => "thread-1", "requestCompletionMarker" => true},
+        resume: true
+      }
+    ])
+    |> Keyword.put(:save_cursor, fn key, sequence ->
+      send(owner, {:saved, key, sequence})
+      :ok
+    end)
+  end
+
+  test "a fresh subscription consumes back-to-back snapshot and completion marker", %{url: url} do
+    reader = start_supervised!({T3.RPC.Reader, thread_options(url, self(), nil)})
+    assert_receive {:reader_socket, socket}
+
+    assert_receive {:reader_wire, ^socket,
+                    %{"tag" => "orchestration.subscribeThread", "id" => id, "payload" => payload}}
+
+    assert payload == %{"threadId" => "thread-1", "requestCompletionMarker" => true}
+
+    assert_receive {:reader_event,
+                    {:chunk, :thread, [%{"kind" => "snapshot", "snapshotSequence" => 5}]}}
+
+    assert_receive {:saved, :thread, 5}
+    assert_receive {:reader_event, {:chunk, :thread, [%{"kind" => "synchronized"}]}}
+    assert_receive {:reader_event, {:chunk, :thread, [%{"sequence" => 6}]}}
+    assert_receive {:saved, :thread, 6}
+
+    for _ <- 1..3,
+        do: assert_receive({:reader_wire, ^socket, %{"_tag" => "Ack", "requestId" => ^id}})
+
+    refute_receive {:reader_event, {:status, :disconnected}}, 50
+    assert T3.RPC.Reader.status(reader) == :connected
+    assert T3.RPC.Reader.cursors(reader) == %{thread: 6}
+  end
+
+  test "a deferred chunk is not overtaken by chunks that arrive meanwhile", %{url: url} do
+    owner = self()
+    gate = start_supervised!({Agent, fn -> :closed end})
+
+    callback = fn
+      {:chunk, _, values} = event ->
+        case Agent.get(gate, & &1) do
+          :closed ->
+            send(owner, {:deferred, values})
+            {:error, :busy}
+
+          :open ->
+            send(owner, {:reader_event, event})
+            :ok
+        end
+
+      event ->
+        send(owner, {:reader_event, event})
+        :ok
+    end
+
+    options = thread_options(url, owner, callback) |> Keyword.put(:consumer_retry_interval, 10)
+    reader = start_supervised!({T3.RPC.Reader, options})
+    assert_receive {:reader_socket, socket}
+    assert_receive {:reader_wire, ^socket, %{"tag" => "orchestration.subscribeThread"}}
+
+    # The snapshot is retried while the marker and the event are already queued
+    # in the RPC client. Neither may be offered nor advance the cursor yet.
+    assert_receive {:deferred, [%{"kind" => "snapshot"}]}
+    assert_receive {:deferred, [%{"kind" => "snapshot"}]}
+    refute_receive {:deferred, [%{"kind" => "synchronized"}]}, 50
+    refute_received {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+    refute_received {:saved, _, _}
+    assert T3.RPC.Reader.cursors(reader) == %{thread: nil}
+    assert T3.RPC.Reader.status(reader) == :connected
+
+    Agent.update(gate, fn _ -> :open end)
+
+    assert_receive {:reader_event,
+                    {:chunk, :thread, [%{"kind" => "snapshot", "snapshotSequence" => 5}]}}
+
+    assert_receive {:saved, :thread, 5}
+    assert_receive {:reader_event, {:chunk, :thread, [%{"kind" => "synchronized"}]}}
+    assert_receive {:reader_event, {:chunk, :thread, [%{"sequence" => 6}]}}
+    assert_receive {:saved, :thread, 6}
+    refute_receive {:reader_event, {:status, :disconnected}}, 50
+    assert T3.RPC.Reader.cursors(reader) == %{thread: 6}
   end
 
   test "supervisor shutdown closes the owned socket", %{url: url} do

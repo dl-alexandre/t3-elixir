@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Fix `T3.RPC` stopping the connection when the server sends a second
+  subscription `Chunk` before the first is acknowledged. The live server does
+  this for a fresh `orchestration.subscribeThread` with
+  `"requestCompletionMarker" => true` (snapshot and `synchronized` marker back to
+  back), and it made `T3.RPC.Reader`'s `{:error, :busy}` deferral unsafe. Such
+  chunks now wait in a per-subscription FIFO queue and are delivered one at a
+  time after each `ack/2`; a subscription `Exit` is held until the last chunk
+  before it is acknowledged. The new `:max_queued_chunks` option (default 64)
+  bounds the queue; exceeding it fails only that subscription with an
+  `:overloaded` error and interrupts it.
+
 ## 0.4.1 — 2026-11-27
 
 - Stabilize the test suite on hosted CI runners by raising the default
