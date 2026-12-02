@@ -124,6 +124,8 @@ end
 ```
 
 Acknowledge **each chunk once after consumption**, then continue receiving in
-your service's loop. The low-level transport does not reconnect automatically.
+your service's loop. The next chunk (for example the `synchronized` marker after
+the snapshot) is delivered only after that ACK, even when the server sent both
+at once. The low-level transport does not reconnect automatically.
 Do not enable compact ID/body/turn-item or deferred-work options for this thin
 normalizer; those formats require T3's additional projection-restoration logic.

@@ -151,7 +151,11 @@ Alternatively supply an environment `token:` directly, with caller-supplied
 `dpop:` proof when required. T3 rejects MCP OAuth client credentials on this
 surface. `T3.RPC.Methods` exposes every catalog method; `call/4` and `subscribe/4`
 accept arbitrary method strings. Streams require explicit ACK after consuming a
-chunk. Deadlines, bounded pending requests, subscriber monitoring, cancellation,
+chunk; each subscription delivers at most one unacknowledged chunk at a time, in
+arrival order. Chunks the server sends before the ACK wait in a per-subscription
+queue (`:max_queued_chunks`, default 64; exceeding it fails only that
+subscription), and `{:done, _}`/`{:error, _}` arrive only after the last chunk
+before them is acknowledged. Deadlines, bounded pending requests, subscriber monitoring, cancellation,
 connection cleanup and server-request replies are implemented. Calls are never
 replayed after disconnect. Constructing/signing DPoP proofs remains caller-owned.
 

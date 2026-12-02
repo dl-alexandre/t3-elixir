@@ -23,7 +23,10 @@ defmodule T3.RPCFixture.Socket do
       %{"_tag" => "Request", "id" => id, "tag" => "stream"} ->
         push(%{state | stream: id}, %{"_tag" => "Chunk", "requestId" => id, "values" => [1, 2]})
 
-      %{"_tag" => "Ack", "requestId" => id} ->
+      %{"_tag" => "Request", "id" => id, "tag" => "chunks", "payload" => payload} ->
+        burst(state, id, payload)
+
+      %{"_tag" => "Ack", "requestId" => id} when id == state.stream ->
         success(state, id, "finished")
 
       %{"_tag" => "Request", "tag" => "disconnect"} ->
@@ -47,6 +50,32 @@ defmodule T3.RPCFixture.Socket do
   end
 
   def handle_info({:push, value}, state), do: push(state, value)
+
+  # Send `count` chunks without waiting for any Ack, like the live T3 server does
+  # for a snapshot followed by its completion marker. `batch` puts every message
+  # in one WebSocket frame; otherwise each message is its own frame. `exit`
+  # appends a successful Exit after the chunks.
+  defp burst(state, id, payload) do
+    messages =
+      Enum.map(1..payload["count"], &%{"_tag" => "Chunk", "requestId" => id, "values" => [&1]})
+
+    messages =
+      if payload["exit"],
+        do:
+          messages ++
+            [
+              %{
+                "_tag" => "Exit",
+                "requestId" => id,
+                "exit" => %{"_tag" => "Success", "value" => "finished"}
+              }
+            ],
+        else: messages
+
+    if payload["batch"],
+      do: {:push, {:text, JSON.encode!(messages)}, state},
+      else: {:push, Enum.map(messages, &{:text, JSON.encode!(&1)}), state}
+  end
 
   defp success(state, id, value),
     do:
@@ -323,6 +352,143 @@ defmodule T3.RPCTest do
 
     {:ok, pid} = RPC.start_link(url: "ws://127.0.0.1:#{port}/ws", max_message_bytes: 4)
     monitor = Process.monitor(pid)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+  end
+
+  for batch <- [true, false] do
+    @tag batch: batch
+    test "back-to-back chunks are delivered one per ack (batch: #{batch})", %{
+      url: url,
+      batch: batch
+    } do
+      pid = rpc(url)
+      {:ok, other} = RPC.subscribe(pid, "hold")
+      {:ok, id} = RPC.subscribe(pid, "chunks", %{"count" => 3, "batch" => batch})
+
+      assert_receive {:t3_rpc, ^id, {:chunk, [1]}}
+      refute_receive {:t3_rpc, ^id, _}, 50
+      assert {:ok, "alive"} = RPC.call(pid, "echo", "alive")
+
+      assert :ok = RPC.ack(pid, id)
+      assert_receive {:t3_rpc, ^id, {:chunk, [2]}}
+      refute_receive {:t3_rpc, ^id, _}, 20
+      assert :ok = RPC.ack(pid, id)
+      assert_receive {:t3_rpc, ^id, {:chunk, [3]}}
+      assert :ok = RPC.ack(pid, id)
+      assert {:error, %Error{kind: :protocol}} = RPC.ack(pid, id)
+
+      for _ <- 1..3, do: assert_receive({:rpc_frame, _, %{"_tag" => "Ack", "requestId" => ^id}})
+      refute_receive {:t3_rpc, ^other, _}, 20
+      assert Process.alive?(pid)
+      assert :ok = RPC.unsubscribe(pid, other)
+      assert :ok = RPC.unsubscribe(pid, id)
+    end
+  end
+
+  test "an Exit after queued chunks is delivered after the last ack", %{url: url} do
+    pid = rpc(url)
+    {:ok, id} = RPC.subscribe(pid, "chunks", %{"count" => 2, "exit" => true})
+
+    assert_receive {:t3_rpc, ^id, {:chunk, [1]}}
+    refute_receive {:t3_rpc, ^id, _}, 50
+    assert :ok = RPC.ack(pid, id)
+    assert_receive {:t3_rpc, ^id, {:chunk, [2]}}
+    refute_receive {:t3_rpc, ^id, _}, 20
+    assert :ok = RPC.ack(pid, id)
+    assert_receive {:t3_rpc, ^id, {:done, "finished"}}
+
+    assert_receive {:rpc_frame, _, %{"_tag" => "Ack", "requestId" => ^id}}
+    assert_receive {:rpc_frame, _, %{"_tag" => "Ack", "requestId" => ^id}}
+    refute_receive {:rpc_frame, _, %{"requestId" => ^id}}, 50
+    assert :sys.get_state(pid).pending == %{}
+    assert {:error, %Error{kind: :protocol}} = RPC.ack(pid, id)
+  end
+
+  test "a held Exit is not overtaken by the subscription deadline", %{url: url} do
+    pid = rpc(url)
+    {:ok, id} = RPC.subscribe(pid, "chunks", %{"count" => 1, "exit" => true}, timeout: 50)
+
+    assert_receive {:t3_rpc, ^id, {:chunk, [1]}}
+    refute_receive {:t3_rpc, ^id, _}, 150
+    assert :ok = RPC.ack(pid, id)
+    assert_receive {:t3_rpc, ^id, {:done, "finished"}}
+    refute_receive {:rpc_frame, _, %{"_tag" => "Interrupt"}}, 20
+    assert :sys.get_state(pid).pending == %{}
+  end
+
+  test "exceeding the chunk queue bound fails only that subscription", %{url: url} do
+    assert {:error, %Error{kind: :configuration}} =
+             RPC.start_link(url: url, token: "synthetic-token", max_queued_chunks: 0)
+
+    pid = rpc(url, max_queued_chunks: 2)
+    {:ok, other} = RPC.subscribe(pid, "hold")
+    caller = Task.async(fn -> RPC.call(pid, "slow") end)
+    assert_receive {:rpc_frame, socket, %{"_tag" => "Request", "tag" => "slow", "id" => slow}}
+
+    # One delivered + two queued fit; the fourth chunk exceeds the bound.
+    {:ok, id} = RPC.subscribe(pid, "chunks", %{"count" => 4, "batch" => true})
+    assert_receive {:t3_rpc, ^id, {:chunk, [1]}}
+
+    assert_receive {:t3_rpc, ^id,
+                    {:error,
+                     %Error{
+                       kind: :overloaded,
+                       message: "RPC subscription chunk queue limit exceeded"
+                     }}}
+
+    assert_receive {:rpc_frame, _, %{"_tag" => "Interrupt", "requestId" => ^id}}
+    refute_receive {:t3_rpc, ^id, _}, 20
+    assert {:error, %Error{kind: :protocol}} = RPC.ack(pid, id)
+
+    send(
+      socket,
+      {:push, %{"_tag" => "Exit", "requestId" => slow, "exit" => %{"_tag" => "Success"}}}
+    )
+
+    assert {:ok, nil} = Task.await(caller)
+    assert {:ok, 1} = RPC.call(pid, "echo", 1)
+    refute_receive {:t3_rpc, ^other, _}, 20
+    assert Map.keys(:sys.get_state(pid).pending) == [other]
+  end
+
+  test "unsubscribe and owner exit drop queued chunks", %{url: url} do
+    pid = rpc(url)
+    {:ok, id} = RPC.subscribe(pid, "chunks", %{"count" => 3, "exit" => true})
+    assert_receive {:t3_rpc, ^id, {:chunk, [1]}}
+    assert :ok = RPC.unsubscribe(pid, id)
+    refute_receive {:t3_rpc, ^id, _}, 50
+    assert :sys.get_state(pid).pending == %{}
+    assert {:error, %Error{kind: :protocol}} = RPC.ack(pid, id)
+
+    parent = self()
+
+    owner =
+      spawn(fn ->
+        {:ok, request} = RPC.subscribe(pid, "chunks", %{"count" => 3, "batch" => true})
+        assert_receive {:t3_rpc, ^request, {:chunk, [1]}}
+        send(parent, {:owned, request})
+
+        receive do
+          :quit -> :ok
+        end
+      end)
+
+    assert_receive {:owned, owned_id}
+    send(owner, :quit)
+    assert_receive {:rpc_frame, _, %{"_tag" => "Interrupt", "requestId" => ^owned_id}}
+    assert :sys.get_state(pid).pending == %{}
+    assert {:ok, "alive"} = RPC.call(pid, "echo", "alive")
+  end
+
+  test "a chunk for a unary call is still a protocol error", %{url: url} do
+    pid = rpc(url)
+    monitor = Process.monitor(pid)
+    {:ok, id} = RPC.subscribe(pid, "hold")
+    caller = Task.async(fn -> RPC.call(pid, "slow") end)
+    assert_receive {:rpc_frame, socket, %{"tag" => "slow", "id" => slow}}
+    send(socket, {:push, %{"_tag" => "Chunk", "requestId" => slow, "values" => [1]}})
+    assert {:error, %Error{kind: :protocol}} = Task.await(caller)
+    assert_receive {:t3_rpc, ^id, {:error, %Error{kind: :protocol}}}
     assert_receive {:DOWN, ^monitor, :process, ^pid, _}
   end
 

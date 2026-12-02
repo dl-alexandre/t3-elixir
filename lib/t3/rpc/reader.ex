@@ -32,7 +32,10 @@ defmodule T3.RPC.Reader do
   A chunk callback may return `{:error, :busy}` only when it has consumed none
   of that chunk, to defer consumption and withhold its ACK. It is retried every `:consumer_retry_interval` (default 100 ms), keeping
   the reader responsive. At most one deferred chunk per configured subscription
-  is retained; the transport's upstream backpressure bounds further delivery.
+  is retained. Chunks the server sends meanwhile wait, unacknowledged and not
+  offered to the callback, in `T3.RPC`'s bounded per-subscription queue, so they
+  are consumed in order and cursors advance only as each chunk is accepted. A
+  stream completion is likewise held until the deferred chunk is accepted.
   This pairs with `T3.RPC.WorkQueue.enqueue/2` for optional asynchronous processing.
   Queue admission ACKs before execution and is not durable. Catch-up/status
   callbacks must still return `:ok` promptly.

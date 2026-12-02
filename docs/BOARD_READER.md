@@ -154,7 +154,10 @@ end
 
 For continuous consumption, receive in a loop and retain the cache between
 chunks. ACK each consumed chunk; do not ACK before processing or leave chunks
-unacknowledged while awaiting more data. Reusable bearer tickets may be cached explicitly until expiry; never reuse a
+unacknowledged while awaiting more data. The server may send chunks back to back
+(for example a snapshot and its `synchronized` marker); the client queues them
+and delivers the next one only after your ACK, so you see one at a time, in
+order, and the terminal message only after the last chunk. Reusable bearer tickets may be cached explicitly until expiry; never reuse a
 DPoP proof. See [ticket caching](AUTHENTICATION.md). Low-level subscriptions default to an infinite stream deadline;
 unary reads retain their finite call deadline.
 

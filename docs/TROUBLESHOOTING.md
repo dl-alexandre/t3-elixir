@@ -47,7 +47,8 @@ when the current server does not expose it.
 
 ## Stream stops, stalls or closes
 
-RPC chunks require `T3.RPC.ack/2` after consumption. Raw WebSocket deliveries
+RPC chunks require `T3.RPC.ack/2` after consumption; later chunks wait in a
+bounded per-subscription queue until then (`:max_queued_chunks`, default 64). Raw WebSocket deliveries
 require `T3.WebSocket.ack/2` to release local backlog; preview binary frames use
 `T3.WebSocket.Routes.preview_ack/2`, which also sends the server's JSON ACK.
 Acknowledge text status frames locally too. Handle terminal/error messages and

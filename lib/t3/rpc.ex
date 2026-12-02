@@ -7,7 +7,8 @@ defmodule T3.RPC do
   token. T3 rejects MCP client credentials on this surface. `:dpop` accepts a
   caller-created proof for a proof-bound credential (token headers then use the
   `DPoP` authorization scheme; `:auth_scheme` can explicitly select it). Credentials
-  never persist. `:max_pending` defaults to 128 and `:max_message_bytes` to 16 MiB.
+  never persist. `:max_pending` defaults to 128, `:max_message_bytes` to 16 MiB and
+  `:max_queued_chunks` to 64.
 
   Obtain a route-bound ticket with an environment HTTP credential:
 
@@ -36,9 +37,21 @@ defmodule T3.RPC do
       :ok = T3.RPC.close(rpc)
 
   Subscriptions use explicit acknowledgements: acknowledge each chunk after
-  consuming it. This retains the server's back-pressure instead of buffering an
-  unbounded event queue. Terminal messages are `{:t3_rpc, id, {:done, value}}` or
-  `{:t3_rpc, id, {:error, error}}`. Subscriber death cancels its request.
+  consuming it. The owner holds at most one unacknowledged chunk per
+  subscription; the next chunk is delivered only after `ack/2`, in arrival order.
+  The T3 server may send several chunks without waiting for an `Ack` (a fresh
+  `orchestration.subscribeThread` with `"requestCompletionMarker" => true` sends
+  its snapshot and completion marker back to back). The client holds such chunks
+  in a per-subscription FIFO queue bounded by `:max_queued_chunks` (not counting
+  the delivered, unacknowledged chunk). A subscription that exceeds the bound is
+  failed alone with an `:overloaded` `T3.Error` and interrupted; other requests on
+  the connection continue.
+
+  Terminal messages are `{:t3_rpc, id, {:done, value}}` or
+  `{:t3_rpc, id, {:error, error}}`. A server `Exit` never overtakes chunks: the
+  terminal message is delivered after the last chunk has been acknowledged (the
+  subscription deadline stops applying once the server has finished). Subscriber
+  death cancels its request and drops its queued chunks.
 
   `call/4` defaults to a 30-second deadline. Subscription `:timeout` defaults to
   `:infinity`; pass milliseconds for a total deadline. No operation is replayed or
@@ -119,7 +132,8 @@ defmodule T3.RPC do
          owner: Keyword.get(opts, :owner),
          timeout: Keyword.get(opts, :timeout, 30_000),
          max_message_bytes: Keyword.get(opts, :max_message_bytes, 16 * 1024 * 1024),
-         max_pending: Keyword.get(opts, :max_pending, 128)
+         max_pending: Keyword.get(opts, :max_pending, 128),
+         max_queued_chunks: Keyword.get(opts, :max_queued_chunks, 64)
        }}
     else
       {:error, %Error{} = error} ->
@@ -138,10 +152,13 @@ defmodule T3.RPC do
     uri = URI.parse(Keyword.fetch!(opts, :url))
 
     cond do
-      Enum.any?([:connect_timeout, :timeout, :max_message_bytes, :max_pending], fn key ->
-        value = Keyword.get(opts, key, 1)
-        not (is_integer(value) and value > 0)
-      end) ->
+      Enum.any?(
+        [:connect_timeout, :timeout, :max_message_bytes, :max_pending, :max_queued_chunks],
+        fn key ->
+          value = Keyword.get(opts, key, 1)
+          not (is_integer(value) and value > 0)
+        end
+      ) ->
         error(:configuration, "RPC connection limits must be positive integers")
 
       opts[:token] != nil and opts[:ticket] != nil ->
@@ -269,7 +286,13 @@ defmodule T3.RPC do
               do: nil,
               else: Process.send_after(self(), {:deadline, id}, timeout)
             ),
-          outstanding: false
+          # Subscription delivery state: `outstanding` marks a chunk delivered to
+          # the owner and not yet acknowledged; `queue` holds later chunks in
+          # arrival order; `exit` holds a server result until the queue drains.
+          outstanding: false,
+          queue: :queue.new(),
+          queued: 0,
+          exit: nil
         }
 
         frame = %{
@@ -307,7 +330,7 @@ defmodule T3.RPC do
       %{kind: :subscribe, outstanding: true} = entry ->
         case send_frame(state, %{"_tag" => "Ack", "requestId" => id}) do
           {:ok, state} ->
-            {:reply, :ok, put_in(state.pending[id], %{entry | outstanding: false})}
+            {:reply, :ok, deliver_next(state, id, entry)}
 
           {:error, state} ->
             {:stop, :normal, error(:transport, "RPC acknowledgement failed"),
@@ -324,7 +347,7 @@ defmodule T3.RPC do
     if entry, do: cleanup(entry)
     state = %{state | pending: pending}
 
-    case send_frame(state, %{"_tag" => "Interrupt", "requestId" => id}) do
+    case interrupt(state, id, entry) do
       {:ok, state} -> {:reply, :ok, state}
       {:error, state} -> {:stop, :normal, :ok, fail_all(state, :transport, "RPC send failed")}
     end
@@ -371,12 +394,16 @@ defmodule T3.RPC do
       {nil, _} ->
         {:noreply, state}
 
+      # The server already finished; only the owner's acknowledgements remain.
+      {%{exit: {_, _}}, _} ->
+        {:noreply, state}
+
       {entry, pending} ->
         deliver(entry, id, error(:timeout, "RPC request timed out"))
         cleanup(entry)
         state = %{state | pending: pending}
 
-        case send_frame(state, %{"_tag" => "Interrupt", "requestId" => id}) do
+        case send_frame(state, interrupt_frame(id)) do
           {:ok, state} -> {:noreply, state}
           {:error, state} -> {:stop, :normal, fail_all(state, :transport, "RPC send failed")}
         end
@@ -390,7 +417,7 @@ defmodule T3.RPC do
       cleanup(entry)
       state = %{state | pending: Map.delete(state.pending, id)}
 
-      case send_frame(state, %{"_tag" => "Interrupt", "requestId" => id}) do
+      case interrupt(state, id, entry) do
         {:ok, state} -> {:noreply, state}
         {:error, state} -> {:noreply, fail_all(state, :transport, "RPC send failed")}
       end
@@ -510,13 +537,26 @@ defmodule T3.RPC do
   defp process_message(state, %{"_tag" => "Chunk", "requestId" => id, "values" => values})
        when is_list(values) do
     case state.pending[id] do
-      %{kind: :subscribe, outstanding: false} = entry ->
+      %{kind: :subscribe, exit: nil, outstanding: false} = entry ->
         send(entry.owner, {:t3_rpc, id, {:chunk, values}})
         {:ok, put_in(state.pending[id], %{entry | outstanding: true})}
+
+      # The server may send further chunks before the owner acknowledges the
+      # outstanding one. Queue them so the owner still sees one at a time.
+      %{kind: :subscribe, exit: nil, queued: queued} = entry
+      when queued < state.max_queued_chunks ->
+        entry = %{entry | queue: :queue.in(values, entry.queue), queued: queued + 1}
+        {:ok, put_in(state.pending[id], entry)}
+
+      %{kind: :subscribe, exit: nil} = entry ->
+        cleanup(entry)
+        deliver(entry, id, error(:overloaded, "RPC subscription chunk queue limit exceeded"))
+        send_frame(%{state | pending: Map.delete(state.pending, id)}, interrupt_frame(id))
 
       nil ->
         {:ok, state}
 
+      # A chunk for a unary call, or after the subscription's Exit.
       _ ->
         {:error, state}
     end
@@ -543,9 +583,15 @@ defmodule T3.RPC do
               error(:protocol, "invalid RPC exit")
           end
 
-        cleanup(entry)
-        deliver(entry, id, result)
-        {:ok, %{state | pending: pending}}
+        if entry.kind == :subscribe and entry.outstanding do
+          # Hold the result until every chunk before it has been acknowledged.
+          if entry.timer, do: Process.cancel_timer(entry.timer)
+          {:ok, put_in(state.pending[id], %{entry | exit: result, timer: nil})}
+        else
+          cleanup(entry)
+          deliver(entry, id, result)
+          {:ok, %{state | pending: pending}}
+        end
     end
   end
 
@@ -600,6 +646,30 @@ defmodule T3.RPC do
   end
 
   defp process_message(state, _), do: {:error, state}
+
+  # After an acknowledgement: deliver the next queued chunk, else a held
+  # terminal result, else mark the subscription as having nothing outstanding.
+  defp deliver_next(state, id, entry) do
+    case :queue.out(entry.queue) do
+      {{:value, values}, queue} ->
+        send(entry.owner, {:t3_rpc, id, {:chunk, values}})
+        put_in(state.pending[id], %{entry | queue: queue, queued: entry.queued - 1})
+
+      {:empty, _} when entry.exit != nil ->
+        cleanup(entry)
+        deliver(entry, id, entry.exit)
+        %{state | pending: Map.delete(state.pending, id)}
+
+      {:empty, _} ->
+        put_in(state.pending[id], %{entry | outstanding: false})
+    end
+  end
+
+  # A request the server already finished needs no Interrupt.
+  defp interrupt(state, _id, %{exit: {_, _}}), do: {:ok, state}
+  defp interrupt(state, id, _entry), do: send_frame(state, interrupt_frame(id))
+
+  defp interrupt_frame(id), do: %{"_tag" => "Interrupt", "requestId" => id}
 
   defp deliver(%{kind: :call, from: from}, _id, result), do: GenServer.reply(from, result)
   defp deliver(%{owner: owner}, id, {:ok, value}), do: send(owner, {:t3_rpc, id, {:done, value}})
