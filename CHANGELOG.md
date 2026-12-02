@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-02
 
 - Fix `T3.RPC` stopping the connection when the server sends a second
   subscription `Chunk` before the first is acknowledged. The live server does
