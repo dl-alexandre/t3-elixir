@@ -1,8 +1,9 @@
 # Launch and follow a thread
 
-These helpers are available starting in 0.5.0. Launching a thread starts
-real work on the selected T3 project. For a read-only client, use
-`T3.thread(project, thread_id, run_id)` to follow an existing run instead.
+Version 0.5.0 introduced run handles. Launching a thread starts real work
+on the selected T3 project. For a read-only client, use
+`T3.thread(project, thread_id, run_id)` to follow an existing run or
+[subscribe by thread ID](#subscribe-by-thread-id) for updates across runs.
 
 ## Start a run and wait for its outcome
 
@@ -119,6 +120,33 @@ If a restart already interrupted that run, cancellation can return its terminal
 status while the continuation keeps working. To interrupt the continuation,
 build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
+## Subscribe by thread ID
+
+In the development checkout, a board that knows a thread ID can subscribe
+without an MCP client, project or run ID. `T3.await/2` and `T3.cancel/2`
+still require a run handle with both IDs. Add this child to your supervisor
+after the [native RPC credential provider](BOARD_READER.md).
+
+```elixir
+T3.Thread.subscription_spec(thread_id,
+  connect: fn -> T3.LocalAuth.connection_options(MyApp.T3Auth) end,
+  on_event: callback,
+  max_reconnects: 5
+)
+```
+
+For a linked reader, pass the same options to `T3.subscribe(thread_id, opts)`.
+Both callbacks are required. The reader requests a snapshot, tracks the
+sequence of accepted chunks and reconnects with `afterSequence`. Each
+`{:chunk, thread_id, values}` can include a `synchronized` marker indicating
+that the snapshot or replay has caught up. The subscription stays open across runs.
+
+Your application decides how to buffer and display updates and when to fall
+back to polling. The callback receives `{:status, :disconnected}` before a
+retry and `{:status, {:stopped, failure}}` when retries run out. Return `:ok`
+for status changes. For a chunk, return `:ok` after accepting it or
+`{:error, :busy}` before consuming any of it to defer delivery.
+
 ## Stream updates while waiting
 
 Streaming also needs a [native RPC credential](AUTHENTICATION.md#native-http-and-effect-rpc)
@@ -155,10 +183,8 @@ after
 end
 ```
 
-The callback runs inside the linked reader. Return `:ok` after consuming the
-whole chunk, or `{:error, :busy}` before consuming any of it to defer delivery.
-Return `:ok` for status changes. Both callbacks can also be supplied directly
-to `T3.subscribe/2`.
+The callback runs inside the linked reader. The same callback rules apply
+to both forms. Options passed to `T3.subscribe/2` override project defaults.
 
 A subscription follows the whole thread. Connecting is asynchronous.
 The `synchronized` marker means initial state has arrived. It says nothing
@@ -173,12 +199,14 @@ Put `T3.Thread.subscription_spec(thread, name: MyApp.ThreadReader)` under a
 supervisor after the credential provider. Both the child spec and
 `T3.subscribe/2` accept the following `T3.RPC.Reader` options.
 
-- Use `:name` for a stable handle across restarts. The child ID is
-  `{T3.Thread, project.id, thread.thread_id}`.
+- Use `:name` for a stable handle across restarts. A thread ID gives the child
+  ID `{T3.Thread, thread_id}`. A run handle keeps the child ID
+  `{T3.Thread, project.id, thread.thread_id}`. If the same ID occurs on several
+  hosts under one supervisor, use `Supervisor.child_spec(spec, id: {host, thread_id})`.
 - The reader resumes from its last accepted sequence on socket reconnect.
   To persist it across process restarts, pass `:load_cursor` (thread ID to
   sequence or `nil`) and `:save_cursor` (thread ID and sequence to `:ok`).
-  Scope stored cursors to the environment and project. Without a stored
+  Scope stored cursors to the environment and thread. Without a stored
   cursor, the reader requests a snapshot. See [stream guarantees](STREAM_CONTRACT.md).
 - Configure backoff with `:min_backoff`, `:max_backoff` and `:jitter`. Set
   `:consumer_retry_interval` for busy callbacks. Use a read-only `:health_check`

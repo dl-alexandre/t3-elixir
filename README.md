@@ -61,6 +61,10 @@ resume tracking a run. For streaming, supply native RPC credentials and an event
 callback to `T3.subscribe/2`. The [thread guide](docs/THREADS.md) covers
 sign-in, structured output, timeouts and supervised subscriptions.
 
+In the development checkout, a board can [subscribe by thread ID](docs/THREADS.md#subscribe-by-thread-id)
+with native RPC credentials alone. Pass the ID to `T3.Thread.subscription_spec/2`
+or `T3.subscribe/2` to follow the thread across runs.
+
 ## MCP: sign in and list threads
 
 ```sh

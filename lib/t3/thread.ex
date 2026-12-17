@@ -4,8 +4,9 @@ defmodule T3.Thread do
 
   Use `T3.start_thread/3` to launch work or `T3.thread/3` to resume tracking
   known IDs. Waits follow server-side restart continuations. Interrupts target
-  only the original run. A subscription follows the whole thread, including
-  subsequent runs, until stopped.
+  only the original run. A subscription follows the whole thread across
+  runs. You can pass the thread ID directly to `T3.subscribe/2` or
+  `subscription_spec/2` without building a run handle.
   """
 
   alias T3.{Error, Project, Threads}
@@ -45,10 +46,7 @@ defmodule T3.Thread do
   @doc false
   @spec attach(Project.t(), String.t(), String.t()) :: t()
   def attach(%Project{} = project, thread_id, run_id) do
-    unless present?(thread_id) and present?(run_id) do
-      raise ArgumentError, "expected nonempty thread and run IDs"
-    end
-
+    validate_run_ids!(thread_id, run_id)
     %__MODULE__{project: project, thread_id: thread_id, run_id: run_id}
   end
 
@@ -172,16 +170,21 @@ defmodule T3.Thread do
   @doc """
   Return a child specification for a reconnecting subscription in your supervisor.
 
+  Pass a thread ID with `:connect` and `:on_event` to subscribe using only
+  native RPC. The child ID is `{T3.Thread, thread_id}`. A run handle uses
+  its project's callback defaults and keeps the child ID
+  `{T3.Thread, project_id, thread_id}`.
+
   Accepts the same options as `T3.subscribe/2`. A restarted reader reloads
   a persisted cursor when configured, otherwise it requests a fresh snapshot.
   It never reissues the launch command. Normal stops do not restart the child.
   """
-  @spec subscription_spec(t(), keyword()) :: Supervisor.child_spec()
-  def subscription_spec(%__MODULE__{} = thread, opts \\ []) do
-    case reader_options(thread, opts) do
+  @spec subscription_spec(t() | String.t(), keyword()) :: Supervisor.child_spec()
+  def subscription_spec(thread_or_id, opts \\ []) do
+    case reader_options(thread_or_id, opts) do
       {:ok, options} ->
         Supervisor.child_spec({Reader, options},
-          id: {__MODULE__, thread.project.id, thread.thread_id},
+          id: subscription_id(thread_or_id),
           restart: :transient
         )
 
@@ -191,14 +194,28 @@ defmodule T3.Thread do
   end
 
   @doc false
-  @spec subscribe(t(), keyword()) :: GenServer.on_start()
-  def subscribe(%__MODULE__{} = thread, opts) do
-    with {:ok, options} <- reader_options(thread, opts), do: Reader.start_link(options)
+  @spec subscribe(t() | String.t(), keyword()) :: GenServer.on_start()
+  def subscribe(thread_or_id, opts) do
+    with {:ok, options} <- reader_options(thread_or_id, opts), do: Reader.start_link(options)
   end
 
-  defp reader_options(%{project: project, thread_id: id}, opts) do
+  defp subscription_id(%__MODULE__{project: project, thread_id: id}),
+    do: {__MODULE__, project.id, id}
+
+  defp subscription_id(id), do: {__MODULE__, id}
+
+  defp reader_options(%__MODULE__{project: project, thread_id: id}, opts) do
+    defaults = [connect: project.connect, on_event: project.on_event]
+    reader_options(id, Keyword.merge(defaults, opts))
+  end
+
+  defp reader_options(id, opts) do
+    unless present?(id), do: raise(ArgumentError, "expected a nonempty thread ID")
+
     opts =
       Keyword.validate!(opts, [
+        :connect,
+        :on_event,
         :name,
         :load_cursor,
         :save_cursor,
@@ -209,9 +226,7 @@ defmodule T3.Thread do
         :health_interval,
         :health_timeout,
         :consumer_retry_interval,
-        max_reconnects: 5,
-        connect: project.connect,
-        on_event: project.on_event
+        max_reconnects: 5
       ])
 
     if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
@@ -232,7 +247,16 @@ defmodule T3.Thread do
     end
   end
 
-  defp target(thread), do: %{"threadId" => thread.thread_id, "runId" => thread.run_id}
+  defp target(%__MODULE__{thread_id: thread_id, run_id: run_id}) do
+    validate_run_ids!(thread_id, run_id)
+    %{"threadId" => thread_id, "runId" => run_id}
+  end
+
+  defp validate_run_ids!(thread_id, run_id) do
+    unless present?(thread_id) and present?(run_id) do
+      raise ArgumentError, "expected nonempty thread and run IDs"
+    end
+  end
 
   defp result(data) do
     %Result{

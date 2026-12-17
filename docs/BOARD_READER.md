@@ -75,7 +75,13 @@ The shell stream reflects T3's subscribed shell view, which may omit older settl
 threads depending on its options; it is not a complete historical inventory.
 The shell stream is the cheapest board-wide source and starts with an
 authoritative snapshot on every subscription. Project-only enrichment messages
-do not clear the cache. For an individual thread view instead of the shell view, use a stream map like this:
+do not clear the cache.
+
+For an individual thread view, the development checkout lets you
+[subscribe by thread ID](THREADS.md#subscribe-by-thread-id). The SDK manages
+the subscription, cursor, reconnects and synchronization marker. If you also
+need an explicit projection read before each subscription, configure a
+`T3.RPC.Reader` stream with `:catch_up`.
 
 ```elixir
 thread_stream = %{

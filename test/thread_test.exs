@@ -220,6 +220,42 @@ defmodule T3.ThreadTest do
     for _ <- 1..4, do: assert({:error, %Error{kind: :protocol}} = T3.await(thread))
   end
 
+  test "await and cancel reject a missing run ID before contacting T3" do
+    project = project([Map.merge(@ids, %{"timedOut" => false, "status" => "completed"})])
+    thread = T3.thread(project, "thread-1", "run-1")
+
+    for run_id <- [nil, "", "   "] do
+      invalid = %{thread | run_id: run_id}
+      assert_raise ArgumentError, ~r/run ID/, fn -> T3.await(invalid) end
+      assert_raise ArgumentError, ~r/run ID/, fn -> T3.cancel(invalid) end
+    end
+
+    refute_received {:tool, _, _}
+  end
+
+  test "subscriptions by ID require a nonblank ID and both callbacks" do
+    connect = fn -> flunk("invalid subscriptions must not connect") end
+    on_event = fn _ -> :ok end
+
+    for id <- ["", "   ", nil] do
+      assert_raise ArgumentError, ~r/thread ID/, fn ->
+        T3.Thread.subscription_spec(id, connect: connect, on_event: on_event)
+      end
+
+      assert_raise ArgumentError, ~r/thread ID/, fn ->
+        T3.subscribe(id, connect: connect, on_event: on_event)
+      end
+    end
+
+    for opts <- [[connect: connect], [on_event: on_event], [connect: on_event, on_event: connect]] do
+      assert {:error, %Error{kind: :configuration}} = T3.subscribe("thread-1", opts)
+
+      assert_raise ArgumentError, ~r/:connect and :on_event/, fn ->
+        T3.Thread.subscription_spec("thread-1", opts)
+      end
+    end
+  end
+
   test "rejects invalid inputs before sending a command and requires explicit stream credentials" do
     project = project([])
     assert_raise ArgumentError, fn -> T3.start_thread(project, "   ") end

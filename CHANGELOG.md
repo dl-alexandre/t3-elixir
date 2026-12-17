@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Subscribe by thread ID with `T3.Thread.subscription_spec/2` or `T3.subscribe/2`.
+  Supply `:connect` and `:on_event` to follow a thread across runs using native
+  RPC alone. Existing run handles keep their supervisor child IDs. Waiting
+  and cancellation require both thread and run IDs.
+
 ## 0.5.0 — 2026-12-17
 
 - Bind an MCP client with `T3.project/3` and launch a run with

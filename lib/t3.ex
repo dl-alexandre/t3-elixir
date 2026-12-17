@@ -69,8 +69,13 @@ defmodule T3 do
   @doc """
   Start a linked `T3.RPC.Reader` for the thread. Connection is asynchronous.
 
-  Supply callbacks here or on the project. `:connect` returns
-  `{:ok, rpc_options}` on each connection attempt, using native credentials.
+  Pass a thread ID and both callbacks to follow the thread across runs
+  without an MCP client, project or run ID. A `T3.Thread` handle can also
+  supply callback defaults from its project.
+
+  `:connect` returns `{:ok, rpc_options}` on each connection attempt using
+  native credentials. The reader requests the `synchronized` marker after
+  the initial snapshot or replay.
   `:on_event` receives `{:status, status}` and `{:chunk, thread_id, values}`.
   Return `:ok` after consuming a chunk, or `{:error, :busy}` to defer it.
   The reader resumes from the last accepted sequence on reconnect. After
@@ -81,8 +86,8 @@ defmodule T3 do
   Accepts the name, cursor, backoff, health check and consumer retry options
   of `T3.RPC.Reader`. Use `T3.Thread.subscription_spec/2` for supervision.
   """
-  @spec subscribe(T3.Thread.t(), keyword()) :: GenServer.on_start()
-  defdelegate subscribe(thread, opts \\ []), to: T3.Thread
+  @spec subscribe(T3.Thread.t() | String.t(), keyword()) :: GenServer.on_start()
+  defdelegate subscribe(thread_or_id, opts \\ []), to: T3.Thread
 
   @doc """
   Stop a thread reader by PID or registered name. Safe to repeat. The run continues.

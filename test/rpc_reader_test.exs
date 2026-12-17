@@ -120,43 +120,79 @@ defmodule T3.RPC.ReaderTest do
     ]
   end
 
-  test "thread subscription resumes after reconnect without repeating the launch", %{url: url} do
+  defp forward_events do
     owner = self()
 
+    fn event ->
+      send(owner, {:stream, event})
+      :ok
+    end
+  end
+
+  test "a supervisor can follow a thread by ID and resume after disconnect", %{url: url} do
+    id = "board-thread"
+
+    spec =
+      T3.Thread.subscription_spec(id,
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: forward_events(),
+        max_reconnects: 5,
+        min_backoff: 10
+      )
+
+    reader = start_supervised!(spec)
+    assert_thread_resumes(reader, id)
+    assert :ok = stop_supervised({T3.Thread, id})
+  end
+
+  test "a linked subscription by ID reports retry exhaustion to the application", %{url: url} do
+    assert {:ok, reader} =
+             T3.subscribe("deleted",
+               connect: fn -> {:ok, [url: url]} end,
+               on_event: forward_events(),
+               max_reconnects: 0
+             )
+
+    assert_receive {:stream, {:status, {:stopped, %{stage: :stream, reason: :rpc}}}}
+    refute_received {:stream, {:status, :disconnected}}
+    assert :ok = T3.unsubscribe(reader)
+  end
+
+  test "a run handle resumes its thread subscription using the project callbacks", %{url: url} do
     project =
       T3.project(T3.new(url: "http://localhost/mcp"), "project-1",
         connect: fn -> {:ok, [url: url, token: "secret-ticket"]} end,
-        on_event: fn event ->
-          send(owner, {:stream, event})
-          :ok
-        end
+        on_event: forward_events()
       )
 
     thread = T3.thread(project, "thread-1", "run-1")
     assert {:ok, reader} = T3.subscribe(thread)
-    assert_receive {:reader_socket, socket}
-
-    assert_receive {:reader_wire, ^socket,
-                    %{
-                      "tag" => "orchestration.subscribeThread",
-                      "payload" => %{"threadId" => "thread-1", "requestCompletionMarker" => true}
-                    }}
-
-    assert_receive {:stream, {:chunk, "thread-1", [%{"kind" => "snapshot"}]}}
-    assert_receive {:stream, {:chunk, "thread-1", [%{"kind" => "synchronized"}]}}
-    assert_receive {:stream, {:chunk, "thread-1", [%{"sequence" => 6}]}}
-    assert T3.RPC.Reader.cursors(reader) == %{"thread-1" => 6}
-    send(socket, :disconnect)
-    assert_receive {:stream, {:status, :disconnected}}
-    assert_receive {:reader_socket, replacement}
-
-    assert_receive {:reader_wire, ^replacement,
-                    %{"payload" => %{"threadId" => "thread-1", "afterSequence" => 6}}}
+    replacement = assert_thread_resumes(reader, thread.thread_id)
 
     monitor = Process.monitor(replacement)
     assert :ok = T3.unsubscribe(reader)
     assert_receive {:DOWN, ^monitor, :process, ^replacement, _}
     assert :ok = T3.unsubscribe(reader)
+  end
+
+  defp assert_thread_resumes(reader, id) do
+    assert_receive {:reader_socket, socket}
+
+    assert_receive {:reader_wire, ^socket,
+                    %{"tag" => "orchestration.subscribeThread", "payload" => payload}}
+
+    assert payload == %{"threadId" => id, "requestCompletionMarker" => true}
+    assert_receive {:stream, {:chunk, ^id, [%{"kind" => "snapshot"}]}}
+    assert_receive {:stream, {:chunk, ^id, [%{"kind" => "synchronized"}]}}
+    assert_receive {:stream, {:chunk, ^id, [%{"sequence" => 6}]}}
+    assert T3.RPC.Reader.cursors(reader) == %{id => 6}
+
+    send(socket, :disconnect)
+    assert_receive {:stream, {:status, :disconnected}}
+    assert_receive {:reader_socket, replacement}
+    assert_receive {:reader_wire, ^replacement, %{"payload" => resumed}}
+    assert resumed == Map.put(payload, "afterSequence", 6)
+    replacement
   end
 
   defp thread(id \\ "thread-1") do
