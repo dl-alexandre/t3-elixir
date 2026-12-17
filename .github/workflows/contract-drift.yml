@@ -3,10 +3,13 @@ name: Upstream contract drift
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 8 * * 1'
+    # Refresh the baseline twice a week so a full week never passes between reads.
+    - cron: '17 8 * * 1,4'
 
 permissions:
   contents: read
+
+concurrency: contract-drift-${{ github.ref }}
 
 jobs:
   compare:
@@ -16,6 +19,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+
+      - name: Restore the last successful comparison for this pin
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/t3-drift
+          key: t3-drift-v1-${{ hashFiles('priv/t3/upstream.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            t3-drift-v1-${{ hashFiles('priv/t3/upstream.json') }}-
 
       - name: Compare upstream interface sources with the SDK pin
         shell: bash
@@ -29,13 +40,30 @@ jobs:
           git -C "$dir" fetch --no-tags --depth=1 --filter=blob:none "$repo.git" \
             "${pin}:refs/heads/pinned" refs/heads/main:refs/heads/current
           current=$(git -C "$dir" rev-parse current)
-          changes=$(git -C "$dir" diff --name-status --no-renames pinned current -- \
-            packages/contracts/src/{environmentHttp,orchestrationV2,rpc}.ts \
-            'packages/contracts/src/*Mcp.ts' 'apps/server/src/mcp/toolkits/*/tools.ts' \
-            apps/server/src/{http,guest/http,device/DeviceHubProxy,preview/ServerBrowserStream,cli/app}.ts)
+          paths=(
+            packages/contracts/src/{environmentHttp,orchestrationV2,rpc}.ts
+            'packages/contracts/src/*Mcp.ts' 'apps/server/src/mcp/toolkits/*/tools.ts'
+            apps/server/src/mcp/OrchestratorMcpService.ts
+            apps/server/src/orchestration-v2/ThreadManagementService.ts
+            apps/server/src/{http,guest/http,device/DeviceHubProxy,preview/ServerBrowserStream,cli/app}.ts
+          )
+          # Include blob IDs so further edits to an already changed file count.
+          compare=(git -C "$dir" diff --no-renames pinned current)
+          changes=$("${compare[@]}" --name-status -- "${paths[@]}")
+          digest=$("${compare[@]}" --raw --no-abbrev -- "${paths[@]}" | git hash-object --stdin)
+          baseline="$RUNNER_TEMP/t3-drift"
           echo "[Compare the SDK pin with upstream]($repo/compare/$pin...$current)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -s "$baseline" ]]; then
+            read -r previous previous_digest < "$baseline"
+            if [[ -n "$changes" && "$digest" != "$previous_digest" && "$previous" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::warning::Upstream interface sources changed since the last comparison. Review the job summary."
+              echo "[Changes since the last comparison]($repo/compare/$previous...$current)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "Recorded a baseline for future comparisons." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf '%s %s\n' "$current" "$digest" > "$baseline"
           if [[ -n "$changes" ]]; then
-            echo "::warning::Upstream interface sources changed. Review the job summary before updating the pin."
             printf '\nChanged files for review\n\n```text\n%s\n```\n' "$changes" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "No changes in the tracked interface sources." >> "$GITHUB_STEP_SUMMARY"

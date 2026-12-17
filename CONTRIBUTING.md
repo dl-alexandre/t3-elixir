@@ -31,10 +31,13 @@ Record a new source revision explicitly rather than silently replacing snapshots
 A passing local suite does not establish live compatibility with every T3 version.
 
 The **Upstream contract drift** workflow compares the pinned Git tree with
-upstream main weekly or on manual dispatch. Its job summary lists changed MCP,
-HTTP, RPC, WebSocket and CLI source files. Review the linked diff before changing
-the pin. A source change can be additive or cosmetic. The report never rewrites
-the catalogs and runs separately from the offline fixture suite.
+upstream main on Mondays, Thursdays and manual dispatch. The summary lists
+all changes from the pin, including the server's thread and MCP services.
+The first successful run for each pin records a baseline. Later runs warn
+when tracked content changes again and still differs from the pin. If the
+cache expires, the next run establishes a fresh baseline. Review the linked
+diff before changing the pin. The report never rewrites the catalogs and
+runs separately from the offline fixture suite.
 
 Open a pull request describing the concrete behavior change and relevant test
 results. CI checks Linux and macOS on OTP 29. Publishing to Hex is manual and

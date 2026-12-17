@@ -3,8 +3,9 @@ defmodule T3.Thread do
   A handle to a specific run in a T3 thread.
 
   Use `T3.start_thread/3` to launch work or `T3.thread/3` to resume tracking
-  known IDs. Waiting and interrupting always specify both IDs. A subscription
-  follows the whole thread, including subsequent runs, until stopped.
+  known IDs. Waits follow server-side restart continuations. Interrupts target
+  only the original run. A subscription follows the whole thread, including
+  subsequent runs, until stopped.
   """
 
   alias T3.{Error, Project, Threads}
@@ -24,7 +25,8 @@ defmodule T3.Thread do
   defmodule Result do
     @moduledoc """
     Outcome of a wait or a cancellation request. Check `status` for the run's
-    outcome. `output` is the structured output requested at launch, when supplied.
+    outcome. A restart can make `run_id` differ from the handle's run ID.
+    `output` is the structured output requested at launch, when supplied.
     `raw` retains the complete tool data, including any `resultRun`.
     """
     @derive {Inspect, only: [:thread_id, :run_id, :status]}
@@ -33,7 +35,7 @@ defmodule T3.Thread do
 
     @type t :: %__MODULE__{
             thread_id: String.t(),
-            run_id: String.t() | nil,
+            run_id: String.t(),
             status: String.t(),
             output: term(),
             raw: map()
@@ -99,35 +101,53 @@ defmodule T3.Thread do
     wait(thread.project.client, args, now_ms() + timeout)
   end
 
-  # Leave room for the response inside the client's transport timeout. Never
-  # reset the caller's deadline when the server's shorter wait expires.
+  @max_server_wait 45_000
+  @min_wait_interval 100
+
   defp wait(client, args, deadline) do
-    remaining = deadline - now_ms()
+    started = now_ms()
+    budget = min(client.timeout, deadline - started)
 
-    if remaining <= 0 do
-      timeout(nil)
+    if budget <= 0 do
+      timeout(:deadline, nil)
     else
-      budget = client.timeout - min(1_000, div(client.timeout, 5))
-      wait_ms = min(45_000, min(budget, remaining))
-      bounded = %{client | timeout: min(client.timeout, remaining)}
+      # Reserve response time even on the last request. The server can return
+      # instructions with its timeout, which a simultaneous client timeout loses.
+      margin = min(1_000, max(1, div(budget, 5)))
+      wait_ms = min(@max_server_wait, max(1, budget - margin))
+      request = Map.put(args, "timeoutMs", wait_ms)
 
-      with {:ok, envelope} <- Threads.wait(bounded, Map.put(args, "timeoutMs", wait_ms)),
+      with {:ok, envelope} <- Threads.wait(%{client | timeout: budget}, request),
            {:ok, data} <- T3.Result.data(envelope) do
         cond do
-          not matches_target?(data, args) or not is_boolean(data["timedOut"]) ->
+          not valid_wait?(data, args) ->
             invalid_reply("wait", data)
 
           not data["timedOut"] ->
             {:ok, result(data)}
 
           Map.has_key?(data, "next") ->
-            timeout(data)
+            timeout(:next, data)
 
           true ->
+            # A normal long poll needs no added delay. Pace immediate replies
+            # without extending the deadline or retargeting the next request.
+            delay = min(started + @min_wait_interval, deadline) - now_ms()
+            if delay > 0, do: Process.sleep(delay)
             wait(client, args, deadline)
         end
+      else
+        {:error, %Error{kind: :timeout}} -> timeout(:transport, nil)
+        {:error, _} = error -> error
       end
     end
+  end
+
+  # The server resolves a requested run through its restart chain. Only waits
+  # may return another run ID.
+  defp valid_wait?(data, args) do
+    data["threadId"] == args["threadId"] and present?(data["runId"]) and
+      present?(data["status"]) and is_boolean(data["timedOut"])
   end
 
   @doc false
@@ -142,21 +162,19 @@ defmodule T3.Thread do
 
     with {:ok, envelope} <- Threads.interrupt(thread.project.client, args),
          {:ok, data} <- T3.Result.data(envelope) do
-      inactive =
-        data["threadId"] == thread.thread_id and
-          match?(%{"status" => "no_active_run", "runId" => nil}, data)
-
-      if inactive or matches_target?(data, args),
-        do: {:ok, result(data)},
-        else: invalid_reply("interrupt", data)
+      if data["threadId"] == thread.thread_id and data["runId"] == thread.run_id and
+           present?(data["status"]),
+         do: {:ok, result(data)},
+         else: invalid_reply("interrupt", data)
     end
   end
 
   @doc """
   Return a child specification for a reconnecting subscription in your supervisor.
 
-  Accepts the same options as `T3.subscribe/2`. A restart establishes a fresh
-  subscription with a snapshot. It never reissues the launch command.
+  Accepts the same options as `T3.subscribe/2`. A restarted reader reloads
+  a persisted cursor when configured, otherwise it requests a fresh snapshot.
+  It never reissues the launch command. Normal stops do not restart the child.
   """
   @spec subscription_spec(t(), keyword()) :: Supervisor.child_spec()
   def subscription_spec(%__MODULE__{} = thread, opts \\ []) do
@@ -179,7 +197,22 @@ defmodule T3.Thread do
   end
 
   defp reader_options(%{project: project, thread_id: id}, opts) do
-    opts = Keyword.validate!(opts, connect: project.connect, on_event: project.on_event)
+    opts =
+      Keyword.validate!(opts, [
+        :name,
+        :load_cursor,
+        :save_cursor,
+        :min_backoff,
+        :max_backoff,
+        :jitter,
+        :health_check,
+        :health_interval,
+        :health_timeout,
+        :consumer_retry_interval,
+        max_reconnects: 5,
+        connect: project.connect,
+        on_event: project.on_event
+      ])
 
     if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
       stream = %{
@@ -201,11 +234,6 @@ defmodule T3.Thread do
 
   defp target(thread), do: %{"threadId" => thread.thread_id, "runId" => thread.run_id}
 
-  defp matches_target?(data, args) do
-    data["threadId"] == args["threadId"] and data["runId"] == args["runId"] and
-      present?(data["status"])
-  end
-
   defp result(data) do
     %Result{
       thread_id: data["threadId"],
@@ -226,6 +254,8 @@ defmodule T3.Thread do
       {:error,
        %Error{kind: :protocol, message: "unexpected thread #{operation} response", details: data}}
 
-  defp timeout(data),
-    do: {:error, %Error{kind: :timeout, message: "thread wait timed out", details: data}}
+  defp timeout(code, data),
+    do:
+      {:error,
+       %Error{kind: :timeout, code: code, message: "thread wait timed out", details: data}}
 end

@@ -18,6 +18,10 @@ defmodule T3.ThreadTest do
         :denied ->
           %{isError: true, content: [%{type: "text", text: "denied"}]}
 
+        :server_wait ->
+          Process.sleep(args["timeoutMs"])
+          %{structuredContent: Map.put(@waiting, "next", "end turn"), content: []}
+
         :slow ->
           Process.sleep(250)
           %{structuredContent: @waiting, content: []}
@@ -125,12 +129,56 @@ defmodule T3.ThreadTest do
     refute_receive {:tool, _, _}, 20
   end
 
-  test "an already idle thread can be cancelled without falling back to another run" do
-    project = project([%{"threadId" => "thread-1", "runId" => nil, "status" => "no_active_run"}])
+  test "await follows a restart but all operations keep targeting the original run" do
+    pending = Map.put(@waiting, "runId", "continuation")
+    done = Map.merge(pending, %{"timedOut" => false, "status" => "completed", "output" => 42})
+    project = project([pending, done, Map.put(@ids, "status", "interrupted")])
     thread = T3.thread(project, "thread-1", "run-1")
-    assert {:ok, %{status: "no_active_run"}} = T3.cancel(thread)
+
+    assert {:ok, %{run_id: "continuation", status: "completed", output: 42}} = T3.await(thread)
+
+    for _ <- 1..2 do
+      assert_receive {:tool, "t3_thread_wait", %{"threadId" => "thread-1", "runId" => "run-1"}}
+    end
+
+    assert {:ok, %{run_id: "run-1", status: "interrupted"}} = T3.cancel(thread)
     assert_receive {:tool, "t3_thread_interrupt", @ids}
     refute_receive {:tool, _, _}, 20
+  end
+
+  test "a targeted interrupt must identify the requested run and thread" do
+    reply = Map.put(@ids, "status", "interrupt_requested")
+
+    project =
+      project([
+        Map.put(reply, "runId", "different"),
+        Map.put(reply, "threadId", "different"),
+        %{"threadId" => "thread-1", "runId" => nil, "status" => "no_active_run"}
+      ])
+
+    thread = T3.thread(project, "thread-1", "run-1")
+    for _ <- 1..3, do: assert({:error, %Error{kind: :protocol}} = T3.cancel(thread))
+  end
+
+  test "a server using the requested wait can return next before the transport expires" do
+    thread = T3.thread(project([:server_wait]), "thread-1", "run-1")
+
+    assert {:error, %Error{kind: :timeout, code: :next, details: %{"next" => "end turn"}}} =
+             T3.await(thread, timeout: 1_000)
+
+    assert_receive {:tool, "t3_thread_wait", %{"timeoutMs" => ms}}
+    assert ms in 1..999
+    refute_received {:tool, _, _}
+  end
+
+  test "immediate timeout replies are paced and share the original deadline" do
+    # A fourth request within 250 ms would bypass the minimum 100 ms interval.
+    thread = T3.thread(project([@waiting, @waiting, @waiting, :denied]), "thread-1", "run-1")
+
+    assert {:error, %Error{kind: :timeout, code: :deadline, details: nil}} =
+             T3.await(thread, timeout: 250)
+
+    assert_receive {:tool, "t3_thread_wait", _}
   end
 
   test "each wait respects the server cap even with a long transport timeout" do
@@ -144,7 +192,10 @@ defmodule T3.ThreadTest do
   test "the overall deadline bounds the in-flight tool call" do
     project = project([:slow])
     thread = T3.thread(project, "thread-1", "run-1")
-    assert {:error, %Error{kind: :timeout}} = T3.await(thread, timeout: 100)
+
+    assert {:error, %Error{kind: :timeout, code: :transport, details: nil}} =
+             T3.await(thread, timeout: 100)
+
     assert_receive {:tool, "t3_thread_wait", %{"timeoutMs" => ms}}
     assert ms in 1..100
     refute_receive {:tool, _, _}, 20
@@ -154,16 +205,19 @@ defmodule T3.ThreadTest do
     project =
       project([
         Map.put(@launch, "runId", nil),
+        Map.put(@launch, "projectId", "wrong-project"),
         :denied,
-        Map.put(@waiting, "runId", "newer"),
-        %{"timedOut" => false}
+        Map.put(@waiting, "threadId", "different"),
+        Map.put(@waiting, "runId", nil),
+        Map.delete(@waiting, "status"),
+        Map.delete(@waiting, "timedOut")
       ])
 
     assert {:error, %Error{kind: :protocol}} = T3.start_thread(project, "Check")
+    assert {:error, %Error{kind: :protocol}} = T3.start_thread(project, "Check")
     assert {:error, %Error{kind: :tool}} = T3.start_thread(project, "Check")
     thread = T3.thread(project, "thread-1", "run-1")
-    assert {:error, %Error{kind: :protocol}} = T3.await(thread)
-    assert {:error, %Error{kind: :protocol}} = T3.await(thread)
+    for _ <- 1..4, do: assert({:error, %Error{kind: :protocol}} = T3.await(thread))
   end
 
   test "rejects invalid inputs before sending a command and requires explicit stream credentials" do

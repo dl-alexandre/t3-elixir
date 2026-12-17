@@ -70,8 +70,8 @@ The SDK never automatically reissues launch or cancellation.
 
 ## Resume, cancel or stop waiting
 
-A handle pins one run even if a later turn starts in the thread. Save the IDs,
-then rebuild the handle with a connected client for the same environment.
+A handle keeps the original thread and run IDs even if a later turn starts.
+Save the IDs and rebuild the handle with a client for the same environment.
 Avoid storing the handle itself because it includes client credentials.
 
 ```elixir
@@ -80,18 +80,29 @@ thread = T3.thread(project, thread_id, run_id)
 T3.await(thread, timeout: 60_000, until_delegated_work_settled: true)
 ```
 
-The wait uses one overall deadline. The default is 30 seconds. It repeats
-shorter server waits up to the deadline, stopping on transport failures or
-a server `next` instruction. For the latter, the timeout error contains
-`error.details["next"]`. Keep error details private. With
-`:until_delegated_work_settled`, the final reply may be identified by
-`result.raw["resultRun"]`.
+If T3 restarts the requested run, the server follows the restart chain.
+`result.run_id` identifies the continuation and can differ from the saved ID.
+Each wait request still names the original run. With
+`:until_delegated_work_settled`, `result.raw["resultRun"]` may identify the
+run that supplied the final reply.
+
+The wait shares one deadline across requests, 30 seconds by default. Shorter
+server waits repeat with time reserved to receive a response. Inspect the
+`code` on a `%T3.Error{kind: :timeout}` before reading its details.
+
+- `:next` means T3 supplied instructions. Match `details: %{"next" => next}`
+  to retrieve them. Keep server data private.
+- `:deadline` means the overall wait expired. Details are `nil`.
+- `:transport` means the MCP request timed out. Details are `nil`, and the SDK
+  stops waiting immediately.
 
 Timing out or closing a reader leaves the run alone. To explicitly request
 interruption of this run, call `T3.cancel(thread, reason: "Superseded")`.
-An `"interrupt_requested"` result means the request was accepted. Call
-`T3.await/2` to check the final outcome. An idle thread can return
-`"no_active_run"`.
+An `"interrupt_requested"` result means the request was accepted. Use
+`T3.await/2` to check the outcome. Cancellation targets only the saved run ID.
+If a restart already interrupted that run, cancellation can return its terminal
+status while the continuation keeps working. To interrupt the continuation,
+build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
 ## Stream updates while waiting
 
@@ -105,6 +116,10 @@ This example uses a supervised `T3.LocalAuth` process as described in the
 project = T3.project(client, project_id,
   connect: fn -> T3.LocalAuth.connection_options(MyApp.T3Auth) end,
   on_event: fn
+    {:status, {:stopped, %{stage: stage, reason: reason}}} ->
+      IO.puts(:stderr, "Reader stopped during #{stage} (#{reason})")
+      :ok
+
     {:status, status} ->
       IO.puts("Reader is #{status}")
       :ok
@@ -137,7 +152,32 @@ about run completion. Use `T3.Board.apply/3` to maintain a view or consume the
 independent connections, so final events can still be in transit when a wait
 returns.
 
-For an application, put `T3.Thread.subscription_spec(thread)` under a
-supervisor after the credential provider. The reader resumes from its last
-accepted sequence on socket reconnect. A process restart requests a new
-snapshot. See [stream guarantees](STREAM_CONTRACT.md) for replay limits.
+## Supervision and recovery
+
+Put `T3.Thread.subscription_spec(thread, name: MyApp.ThreadReader)` under a
+supervisor after the credential provider. Both the child spec and
+`T3.subscribe/2` accept the following `T3.RPC.Reader` options.
+
+- Use `:name` for a stable handle across restarts. The child ID is
+  `{T3.Thread, project.id, thread.thread_id}`.
+- The reader resumes from its last accepted sequence on socket reconnect.
+  To persist it across process restarts, pass `:load_cursor` (thread ID to
+  sequence or `nil`) and `:save_cursor` (thread ID and sequence to `:ok`).
+  Scope stored cursors to the environment and project. Without a stored
+  cursor, the reader requests a snapshot. See [stream guarantees](STREAM_CONTRACT.md).
+- Configure backoff with `:min_backoff`, `:max_backoff` and `:jitter`. Set
+  `:consumer_retry_interval` for busy callbacks. Use a read-only `:health_check`
+  with `:health_interval` and `:health_timeout` to detect a stale connection.
+
+If a thread is deleted or access is revoked, a new connection can still fail
+to deliver updates. After five reconnects without an acknowledged chunk, the
+reader reports the final failure as shown above and exits normally. The
+supervisor leaves it stopped. Set `:max_reconnects` to zero to disable retries,
+another nonnegative limit, or `:infinity` to keep retrying. See
+[troubleshooting](TROUBLESHOOTING.md) for the telemetry fields.
+
+`T3.unsubscribe(MyApp.ThreadReader)` waits up to five seconds for shutdown.
+Pass a different limit in milliseconds as the second argument. If a callback
+blocks, the call returns a timeout error and the queued stop can still complete
+when the callback returns. A concurrent reader failure returns a `:closed`
+error. Stopping an already absent reader returns `:ok`.

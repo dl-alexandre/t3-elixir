@@ -46,17 +46,20 @@ defmodule T3 do
   Wait for this run with a total `:timeout` in milliseconds (default 30,000).
 
   Set `:until_output` or `:until_delegated_work_settled` to wait for those
-  conditions too. Shorter server timeouts are retried unless T3 supplies
-  `next`, in which case the timeout error's `details` includes the instructions.
-  A timeout leaves the run active. A successful wait may report a failed or
-  interrupted run. Check `T3.Thread.Result.status` for the outcome.
+  conditions too. Waits follow restarts, so the returned `run_id` can differ
+  from the original. Check `T3.Thread.Result.status` even after a successful wait.
+
+  Shorter server waits repeat until the deadline. A timeout error has code
+  `:next` with server instructions in `details["next"]`, or code `:deadline` or
+  `:transport` with nil details. A timeout never cancels the run.
   """
   @spec await(T3.Thread.t(), keyword()) :: {:ok, T3.Thread.Result.t()} | {:error, T3.Error.t()}
   defdelegate await(thread, opts \\ []), to: T3.Thread
 
   @doc """
   Request interruption of this specific run. Accepts `:reason` and
-  `:client_request_id`. Use `await/2` to confirm the final status.
+  `:client_request_id`. A terminal status for the original run can be returned
+  while a restart continues. To interrupt the continuation, use its run ID.
   """
   @spec cancel(T3.Thread.t(), keyword()) :: {:ok, T3.Thread.Result.t()} | {:error, T3.Error.t()}
   defdelegate cancel(thread, opts \\ []), to: T3.Thread
@@ -68,18 +71,44 @@ defmodule T3 do
   `{:ok, rpc_options}` on each connection attempt, using native credentials.
   `:on_event` receives `{:status, status}` and `{:chunk, thread_id, values}`.
   Return `:ok` after consuming a chunk, or `{:error, :busy}` to defer it.
-  The reader resumes from the last accepted sequence on reconnect.
-  Use `T3.Thread.subscription_spec/2` for an application supervisor.
+  The reader resumes from the last accepted sequence on reconnect. After
+  five retries without an acknowledged chunk, it reports
+  `{:status, {:stopped, %{stage: stage, reason: reason}}}` and exits normally.
+  Set `:max_reconnects` to a nonnegative integer or `:infinity` to override.
+
+  Accepts the name, cursor, backoff, health check and consumer retry options
+  of `T3.RPC.Reader`. Use `T3.Thread.subscription_spec/2` for supervision.
   """
   @spec subscribe(T3.Thread.t(), keyword()) :: GenServer.on_start()
   defdelegate subscribe(thread, opts \\ []), to: T3.Thread
 
-  @doc "Stop a thread reader and its socket. Safe to repeat. The underlying run continues."
-  @spec unsubscribe(pid()) :: :ok
-  def unsubscribe(reader) when is_pid(reader) do
-    GenServer.stop(reader, :normal)
+  @doc """
+  Stop a thread reader by PID or registered name. Safe to repeat. The run continues.
+
+  Wait up to `timeout` milliseconds (default 5,000). If a callback is blocked,
+  return a timeout error. The queued stop can complete after the callback returns.
+  """
+  @spec unsubscribe(GenServer.server(), pos_integer()) :: :ok | {:error, T3.Error.t()}
+  def unsubscribe(reader, timeout \\ 5_000) when is_integer(timeout) and timeout > 0 do
+    case GenServer.whereis(reader) do
+      nil ->
+        :ok
+
+      server ->
+        # A linked reader can fail while processing its last callback. Detach
+        # before requesting shutdown so that failure cannot kill the caller.
+        if is_pid(server), do: Process.unlink(server)
+        GenServer.stop(server, :normal, timeout)
+    end
   catch
-    :exit, {:noproc, _} -> :ok
+    :exit, {:noproc, _} ->
+      :ok
+
+    :exit, {:timeout, _} ->
+      {:error, %T3.Error{kind: :timeout, message: "reader shutdown timed out"}}
+
+    :exit, _ ->
+      {:error, %T3.Error{kind: :closed, message: "reader failed during shutdown"}}
   end
 
   @doc "Known operation inventories. This does not probe a server or execute CLI commands."

@@ -46,7 +46,7 @@ The 0.5.0 development checkout adds a thread API. Use a local path dependency
 for this example. The 0.4.2 release has the lower-level `T3.Threads` helpers.
 
 With a connected MCP client approved for `orchestration:operate` and a project
-ID, start work and wait for that specific run.
+ID, start work and wait for its outcome.
 
 ```elixir
 project = T3.project(client, project_id)
@@ -55,9 +55,10 @@ project = T3.project(client, project_id)
 result.status
 ```
 
-Check the returned status even when the wait succeeds. Use `T3.cancel(thread)`
-to interrupt the run or `T3.thread(project, thread_id, run_id)` to resume
-tracking it later. For streaming, supply native RPC credentials and an event
+Check the returned status even when the wait succeeds. If T3 restarts the run,
+`T3.await/2` follows the restart and returns its run ID. `T3.cancel(thread)`
+targets only the original run. Use `T3.thread(project, thread_id, run_id)` to
+resume tracking a run. For streaming, supply native RPC credentials and an event
 callback to `T3.subscribe/2`. The [thread guide](docs/THREADS.md) covers
 sign-in, structured output, timeouts and supervised subscriptions.
 
