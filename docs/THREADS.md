@@ -23,7 +23,7 @@ client = T3.new(url: url)
 try do
   project = T3.project(client, project_id)
   {:ok, thread} = T3.start_thread(project, "Explain the failing tests without editing files.")
-  IO.inspect({thread.thread_id, thread.run_id}, label: "Save these IDs to resume")
+  IO.puts("Save thread #{thread.thread_id} and run #{thread.run_id} to resume later.")
 
   case T3.await(thread, timeout: :timer.minutes(10)) do
     {:ok, result} -> IO.puts("Run status = #{result.status}")
