@@ -16,8 +16,10 @@ A separate check subscribed to an idle thread using its ID and a read-only
 native RPC credential. Both the supervised and linked readers received the
 snapshot and synchronization marker. The supervised reader tracked a metadata
 change, recovered an update made during a forced disconnect and advanced its
-cursor after reconnecting. The thread had no run, and the readers used no
-MCP client. Local fixtures verified that waits and cancellations reject
+cursor after reconnecting. A host-scoped registry name prevented duplicate
+readers. The cursor and event callbacks received the same tuple key.
+The thread had no run, and the readers used no MCP client. Local fixtures
+verified that waits and cancellations reject
 missing or blank run IDs before contacting T3.
 
 ## Thread lifecycle validation (0.5.0)

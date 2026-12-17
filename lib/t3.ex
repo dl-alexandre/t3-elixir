@@ -73,10 +73,15 @@ defmodule T3 do
   without an MCP client, project or run ID. A `T3.Thread` handle can also
   supply callback defaults from its project.
 
-  `:connect` returns `{:ok, rpc_options}` on each connection attempt using
-  native credentials. The reader requests the `synchronized` marker after
-  the initial snapshot or replay.
-  `:on_event` receives `{:status, status}` and `{:chunk, thread_id, values}`.
+      T3.subscribe(thread_id, connect: &MyApp.connect/0, on_event: &MyApp.on_event/1)
+
+  `:connect` returns `{:ok, rpc_options}` on each connection attempt. Supply
+  read-only credentials and use only read-only RPCs for optional health checks.
+  The reader requests a `synchronized` marker after the initial snapshot or replay.
+
+  `:on_event` receives `{:status, status}` and `{:chunk, key, values}`.
+  The key defaults to the thread ID. Pass `:key` to customize it for both
+  chunks and cursor callbacks without changing the thread on the wire.
   Return `:ok` after consuming a chunk, or `{:error, :busy}` to defer it.
   The reader resumes from the last accepted sequence on reconnect. After
   five retries without an acknowledged chunk, it reports
@@ -86,7 +91,8 @@ defmodule T3 do
   Accepts the name, cursor, backoff, health check and consumer retry options
   of `T3.RPC.Reader`. Use `T3.Thread.subscription_spec/2` for supervision.
   """
-  @spec subscribe(T3.Thread.t() | String.t(), keyword()) :: GenServer.on_start()
+  @spec subscribe(T3.Thread.t() | String.t(), [T3.Thread.subscription_option()]) ::
+          GenServer.on_start()
   defdelegate subscribe(thread_or_id, opts \\ []), to: T3.Thread
 
   @doc """

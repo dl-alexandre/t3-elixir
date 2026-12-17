@@ -77,11 +77,53 @@ The shell stream is the cheapest board-wide source and starts with an
 authoritative snapshot on every subscription. Project-only enrichment messages
 do not clear the cache.
 
-For an individual thread view, version 0.5.1 adds the option to
-[subscribe by thread ID](THREADS.md#subscribe-by-thread-id). The SDK manages
-the subscription, cursor, reconnects and synchronization marker. If you also
-need an explicit projection read before each subscription, configure a
-`T3.RPC.Reader` stream with `:catch_up`.
+## Supervise threads across hosts
+
+Starting in 0.5.1, keep the shell reader for discovery and replace each
+hand-built `orchestration.subscribeThread` stream map with a child spec.
+The thread ID can come straight from a shell row, even on an idle thread.
+Keep the board's existing `DynamicSupervisor`, credential provider and event
+callback. Bind both callbacks to the selected host.
+
+```elixir
+spec =
+  T3.Thread.subscription_spec(thread_id,
+    name: {:via, Registry, {MyApp.ThreadRegistry, {host, thread_id}}},
+    key: {:thread, thread_id},
+    connect: connect,
+    on_event: callback,
+    max_reconnects: 5
+  )
+  |> Supervisor.child_spec(restart: :transient)
+
+DynamicSupervisor.start_child(MyApp.ThreadSupervisor, spec)
+```
+
+This example assumes a unique-key `MyApp.ThreadRegistry` in your application.
+A `DynamicSupervisor` ignores child IDs. The registered name keeps one reader
+per host and thread. If the board already tracks reader PIDs, you can omit
+`:name`. A regular supervisor can use `id: {host, thread_id}` for the same
+thread ID on different hosts.
+
+The `:key` option preserves the callback shape
+`{:chunk, {:thread, thread_id}, values}`. Omit it to use the plain thread ID.
+Existing `:load_cursor` and `:save_cursor` callbacks receive this same key.
+Scope saved cursors to the host as well. The reader requests the
+`synchronized` marker and resumes from its last accepted sequence. It never
+launches a run. Supply a read-only RPC credential and use only read operations
+for any optional health probe.
+
+Keep buffering, polling fallback and rendering in the board. A callback can
+return `{:error, :busy}` before accepting a chunk to defer it. After the last
+retry the callback receives `{:status, {:stopped, failure}}` and the reader
+exits normally. The default `:transient` restart policy leaves it stopped.
+Use `Supervisor.child_spec/2` for your own policy or `max_reconnects: :infinity`
+for unbounded reconnects. See [subscription options](THREADS.md#supervision-and-recovery).
+
+## Optional projection reads
+
+If you also need an explicit projection read before each subscription,
+configure a `T3.RPC.Reader` stream with `:catch_up`.
 
 ```elixir
 thread_stream = %{
@@ -120,11 +162,10 @@ revoke its session on orderly shutdown. Abrupt termination still leaves the TTL
 as the lifetime bound. Choose `:base_dir` and `:cli` explicitly when the service
 account has different home/PATH settings. Never log the connection options.
 
-Only configured catch-up reads are repeated. They run before subscriptions; T3's
-initial stream snapshot then supplies authoritative current state, including
-changes since the read. Snapshots/events may repeat across reconnects; intermediate
-events while offline are not durably replayed. This is a current-state board,
-not an audit log. `T3.RPC` itself still never retries arbitrary commands.
+On reconnect, the reader repeats configured catch-up reads before subscribing.
+A fresh stream starts with a snapshot. A resumed thread stream can replay events
+from its cursor or fall back to a snapshot. Allow for repeated items and missed
+intermediate events while offline. `T3.RPC` never retries arbitrary commands.
 
 If an operator revokes a cached session, explicitly call
 `T3.LocalAuth.invalidate/1` before retrying; do not automatically circumvent

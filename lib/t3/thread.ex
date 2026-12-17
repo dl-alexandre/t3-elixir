@@ -23,6 +23,28 @@ defmodule T3.Thread do
           link: String.t() | nil
         }
 
+  @typedoc "Thread updates and connection status delivered to the subscription callback."
+  @type subscription_event ::
+          {:chunk, key :: term(), values :: [term()]}
+          | {:status, :connected | :disconnected | {:stopped, %{stage: atom(), reason: atom()}}}
+
+  @typedoc "Options shared by linked and supervised thread subscriptions."
+  @type subscription_option ::
+          {:connect, (-> {:ok, keyword()} | {:error, term()})}
+          | {:on_event, (subscription_event() -> :ok | {:error, :busy})}
+          | {:key, term()}
+          | {:name, GenServer.name()}
+          | {:load_cursor, (term() -> T3.RPC.Cursor.t())}
+          | {:save_cursor, (term(), non_neg_integer() -> :ok)}
+          | {:max_reconnects, non_neg_integer() | :infinity}
+          | {:min_backoff, pos_integer()}
+          | {:max_backoff, pos_integer()}
+          | {:jitter, number()}
+          | {:health_check, {String.t(), map()} | nil}
+          | {:health_interval, pos_integer()}
+          | {:health_timeout, pos_integer()}
+          | {:consumer_retry_interval, pos_integer()}
+
   defmodule Result do
     @moduledoc """
     Outcome of a wait or a cancellation request. Check `status` for the run's
@@ -175,18 +197,29 @@ defmodule T3.Thread do
   its project's callback defaults and keeps the child ID
   `{T3.Thread, project_id, thread_id}`.
 
-  Accepts the same options as `T3.subscribe/2`. A restarted reader reloads
-  a persisted cursor when configured, otherwise it requests a fresh snapshot.
-  It never reissues the launch command. Normal stops do not restart the child.
+  Accepts the options of `T3.subscribe/2` plus `:id` to override the supervisor
+  child ID. Use `:key` for the callback and cursor key. A `DynamicSupervisor`
+  ignores child IDs, so use a registered `:name` for uniqueness.
+
+      T3.Thread.subscription_spec(thread_id,
+        connect: &MyApp.connect/0,
+        on_event: &MyApp.on_event/1,
+        key: {:thread, thread_id},
+        max_reconnects: 5
+      )
+
+  A restarted reader reloads a persisted cursor when configured, otherwise
+  it requests a fresh snapshot. Normal stops do not restart the child.
+  See the [board integration guide](docs/BOARD_READER.md) for multiple hosts.
   """
-  @spec subscription_spec(t() | String.t(), keyword()) :: Supervisor.child_spec()
+  @spec subscription_spec(t() | String.t(), [subscription_option() | {:id, term()}]) ::
+          Supervisor.child_spec()
   def subscription_spec(thread_or_id, opts \\ []) do
+    {id, opts} = Keyword.pop(opts, :id, subscription_id(thread_or_id))
+
     case reader_options(thread_or_id, opts) do
       {:ok, options} ->
-        Supervisor.child_spec({Reader, options},
-          id: subscription_id(thread_or_id),
-          restart: :transient
-        )
+        Supervisor.child_spec({Reader, options}, id: id, restart: :transient)
 
       {:error, error} ->
         raise ArgumentError, error.message
@@ -194,7 +227,7 @@ defmodule T3.Thread do
   end
 
   @doc false
-  @spec subscribe(t() | String.t(), keyword()) :: GenServer.on_start()
+  @spec subscribe(t() | String.t(), [subscription_option()]) :: GenServer.on_start()
   def subscribe(thread_or_id, opts) do
     with {:ok, options} <- reader_options(thread_or_id, opts), do: Reader.start_link(options)
   end
@@ -211,6 +244,8 @@ defmodule T3.Thread do
 
   defp reader_options(id, opts) do
     unless present?(id), do: raise(ArgumentError, "expected a nonempty thread ID")
+
+    {key, opts} = Keyword.pop(opts, :key, id)
 
     opts =
       Keyword.validate!(opts, [
@@ -229,9 +264,11 @@ defmodule T3.Thread do
         max_reconnects: 5
       ])
 
+    validate_health_check!(opts[:health_check])
+
     if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
       stream = %{
-        key: id,
+        key: key,
         method: "orchestration.subscribeThread",
         payload: %{"threadId" => id, "requestCompletionMarker" => true},
         resume: true
@@ -246,6 +283,15 @@ defmodule T3.Thread do
        }}
     end
   end
+
+  # Health checks repeat after reconnect. Never dispatch a thread command as a probe.
+  defp validate_health_check!({method, _})
+       when method in ~w(orchestration.dispatchCommand orchestration.launchThread
+                         orchestration.forceStopThread orchestration.stopWorkflow) do
+    raise ArgumentError, "expected a read-only :health_check"
+  end
+
+  defp validate_health_check!(_), do: :ok
 
   defp target(%__MODULE__{thread_id: thread_id, run_id: run_id}) do
     validate_run_ids!(thread_id, run_id)

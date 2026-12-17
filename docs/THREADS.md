@@ -123,23 +123,29 @@ build a new handle with its run ID and call `T3.cancel/2` on that handle.
 ## Subscribe by thread ID
 
 Starting in 0.5.1, a board can subscribe with a thread ID and native RPC
-credentials alone. `T3.await/2` and `T3.cancel/2`
-still require a run handle with both IDs. Add this child to your supervisor
-after the [native RPC credential provider](BOARD_READER.md).
+credentials alone, even before the thread has a run. `T3.await/2` and
+`T3.cancel/2` still require a run handle with both IDs.
 
 ```elixir
-T3.Thread.subscription_spec(thread_id,
-  connect: fn -> T3.LocalAuth.connection_options(MyApp.T3Auth) end,
-  on_event: callback,
-  max_reconnects: 5
+{:ok, reader} = T3.subscribe(thread_id,
+  connect: &MyApp.connect/0,
+  on_event: &MyApp.on_event/1
 )
 ```
 
-For a linked reader, pass the same options to `T3.subscribe(thread_id, opts)`.
-Both callbacks are required. The reader requests a snapshot, tracks the
-sequence of accepted chunks and reconnects with `afterSequence`. Each
-`{:chunk, thread_id, values}` can include a `synchronized` marker indicating
-that the snapshot or replay has caught up. The subscription stays open across runs.
+Both callbacks are required. `connect/0` returns `{:ok, rpc_options}` with
+read-only credentials for the thread's host. For local access, it can call
+`T3.LocalAuth.connection_options(MyApp.T3Auth)`. Use `T3.unsubscribe(reader)`
+to stop this linked reader. To supervise it instead, pass the same options
+to `T3.Thread.subscription_spec/2` as shown in the
+[board guide](BOARD_READER.md#supervise-threads-across-hosts).
+
+`on_event/1` receives `{:chunk, key, values}`. The key defaults to the thread ID.
+Set `key: {:thread, thread_id}` to keep an existing callback and cursor key.
+This changes only the local key. The RPC always uses the original thread ID,
+requests a synchronization marker and resumes with `afterSequence` after a
+disconnect. A `synchronized` marker means the initial snapshot or replay has
+caught up. The subscription stays open across runs.
 
 Your application decides how to buffer and display updates and when to fall
 back to polling. The callback receives `{:status, :disconnected}` before a
@@ -199,13 +205,13 @@ Put `T3.Thread.subscription_spec(thread, name: MyApp.ThreadReader)` under a
 supervisor after the credential provider. Both the child spec and
 `T3.subscribe/2` accept the following `T3.RPC.Reader` options.
 
-- Use `:name` for a stable handle across restarts. A thread ID gives the child
-  ID `{T3.Thread, thread_id}`. A run handle keeps the child ID
-  `{T3.Thread, project.id, thread.thread_id}`. If the same ID occurs on several
-  hosts under one supervisor, use `Supervisor.child_spec(spec, id: {host, thread_id})`.
+- Use `:name` for a stable handle across restarts. A child spec built from an
+  ID defaults to `{T3.Thread, thread_id}`. A run handle keeps the child ID
+  `{T3.Thread, project.id, thread.thread_id}`. Only `subscription_spec/2` accepts
+  `:id` to override that ID, for example `id: {host, thread_id}`.
 - The reader resumes from its last accepted sequence on socket reconnect.
-  To persist it across process restarts, pass `:load_cursor` (thread ID to
-  sequence or `nil`) and `:save_cursor` (thread ID and sequence to `:ok`).
+  To persist it across process restarts, pass `:load_cursor` (stream key to
+  sequence or `nil`) and `:save_cursor` (stream key and sequence to `:ok`).
   Scope stored cursors to the environment and thread. Without a stored
   cursor, the reader requests a snapshot. See [stream guarantees](STREAM_CONTRACT.md).
 - Configure backoff with `:min_backoff`, `:max_backoff` and `:jitter`. Set

@@ -63,7 +63,10 @@ sign-in, structured output, timeouts and supervised subscriptions.
 
 Starting in 0.5.1, a board can [subscribe by thread ID](docs/THREADS.md#subscribe-by-thread-id)
 with native RPC credentials alone. Pass the ID to `T3.Thread.subscription_spec/2`
-or `T3.subscribe/2` to follow the thread across runs.
+or `T3.subscribe/2` to follow the thread across runs. See the
+[multi-host board example](docs/BOARD_READER.md#supervise-threads-across-hosts)
+or run `mix run examples/subscribe_thread.exs` with `T3_THREAD_ID`,
+`T3_RPC_URL` and a read-only `T3_ENVIRONMENT_TOKEN`.
 
 ## MCP: sign in and list threads
 

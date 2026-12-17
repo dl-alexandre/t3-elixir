@@ -5,6 +5,9 @@
 - Subscribe by thread ID with `T3.Thread.subscription_spec/2` or `T3.subscribe/2`.
   Supply `:connect` and `:on_event` to follow a thread across runs using native
   RPC alone. Existing run handles keep their supervisor child IDs.
+- Pass `:key` to customize the chunk and cursor key, and `:id` to override a
+  supervisor child ID. Both subscription forms share the same resumable reader.
+- Reject thread commands used as repeating health checks.
 - Reject missing or blank run IDs before sending a wait or cancellation
   request, even when a caller builds or modifies a handle manually.
 

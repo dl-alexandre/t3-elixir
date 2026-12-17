@@ -158,6 +158,107 @@ defmodule T3.RPC.ReaderTest do
     assert :ok = T3.unsubscribe(reader)
   end
 
+  test "linked readers keep retrying with :infinity and use the custom key for cursors", %{
+    url: url
+  } do
+    owner = self()
+    key = {:thread, "board-thread"}
+
+    connect = fn ->
+      send(owner, {:connect, self()})
+
+      receive do
+        :offline -> {:error, :unavailable}
+        :online -> {:ok, [url: url]}
+      end
+    end
+
+    {:ok, reader} =
+      T3.subscribe("board-thread",
+        key: key,
+        connect: connect,
+        on_event: forward_events(),
+        load_cursor: fn ^key -> 4 end,
+        save_cursor: fn saved_key, seq ->
+          send(owner, {:saved, saved_key, seq})
+          :ok
+        end,
+        min_backoff: 1,
+        max_backoff: 1,
+        max_reconnects: :infinity
+      )
+
+    for _ <- 1..6 do
+      assert_receive {:connect, ^reader}
+      send(reader, :offline)
+      assert_receive {:stream, {:status, :disconnected}}
+    end
+
+    assert_receive {:connect, ^reader}
+    send(reader, :online)
+
+    assert_receive {:reader_wire, _,
+                    %{"tag" => "orchestration.subscribeThread", "payload" => payload}}
+
+    assert payload == %{
+             "threadId" => "board-thread",
+             "afterSequence" => 4,
+             "requestCompletionMarker" => true
+           }
+
+    assert_receive {:stream, {:chunk, ^key, [%{"kind" => "synchronized"}]}}
+    assert_receive {:stream, {:chunk, ^key, [%{"sequence" => 6}]}}
+    assert_receive {:saved, ^key, 6}
+    assert T3.RPC.Reader.cursors(reader) == %{key => 6}
+    assert :ok = T3.unsubscribe(reader)
+  end
+
+  test "child IDs isolate readers for the same thread on different hosts", %{url: url} do
+    id = "shared"
+    opts = [connect: fn -> {:ok, [url: url]} end, on_event: forward_events()]
+    first = start_supervised!(T3.Thread.subscription_spec(id, opts))
+    assert_receive {:stream, {:chunk, ^id, [%{"sequence" => 6}]}}
+
+    key = {:east, id}
+
+    second =
+      start_supervised!(
+        T3.Thread.subscription_spec(id, [id: {:reader, :east, id}, key: key] ++ opts)
+      )
+
+    assert_receive {:stream, {:chunk, ^key, [%{"sequence" => 6}]}}
+    assert :ok = stop_supervised({:reader, :east, id})
+    refute Process.alive?(second)
+
+    # An existing project-scoped child can coexist with the ID-only child.
+    start_supervised!(T3.Thread.subscription_spec(thread(id), opts))
+    assert_receive {:stream, {:chunk, ^id, [%{"sequence" => 6}]}}
+    assert :ok = stop_supervised({T3.Thread, "project-1", id})
+    assert T3.RPC.Reader.cursors(first) == %{id => 6}
+    assert :ok = stop_supervised({T3.Thread, id})
+  end
+
+  test "a dynamically supervised thread reader exits normally after its final retry", %{url: url} do
+    supervisor = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+
+    spec =
+      T3.Thread.subscription_spec("deleted",
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: forward_events(),
+        min_backoff: 20,
+        max_reconnects: 1
+      )
+
+    {:ok, reader} = DynamicSupervisor.start_child(supervisor, spec)
+    ref = Process.monitor(reader)
+    assert_receive {:reader_socket, _}
+    assert_receive {:stream, {:status, :disconnected}}
+    assert_receive {:reader_socket, _}
+    assert_receive {:stream, {:status, {:stopped, %{stage: :stream, reason: :rpc}}}}
+    assert_receive {:DOWN, ^ref, :process, ^reader, :normal}
+    refute_receive {:reader_socket, _}, 100
+  end
+
   test "a run handle resumes its thread subscription using the project callbacks", %{url: url} do
     project =
       T3.project(T3.new(url: "http://localhost/mcp"), "project-1",
@@ -190,8 +291,12 @@ defmodule T3.RPC.ReaderTest do
     send(socket, :disconnect)
     assert_receive {:stream, {:status, :disconnected}}
     assert_receive {:reader_socket, replacement}
-    assert_receive {:reader_wire, ^replacement, %{"payload" => resumed}}
+
+    assert_receive {:reader_wire, ^replacement,
+                    %{"tag" => "orchestration.subscribeThread", "payload" => resumed}}
+
     assert resumed == Map.put(payload, "afterSequence", 6)
+    refute_received {:reader_wire, _, %{"_tag" => "Request"}}
     replacement
   end
 
@@ -205,8 +310,11 @@ defmodule T3.RPC.ReaderTest do
     store = start_supervised!({Agent, fn -> %{} end})
     name = __MODULE__.TrackedThread
 
+    key = {:thread, "thread-1"}
+
     subscription =
       T3.Thread.subscription_spec(thread(),
+        key: key,
         name: name,
         connect: fn -> {:ok, [url: url]} end,
         on_event: fn _ -> :ok end,
@@ -223,7 +331,7 @@ defmodule T3.RPC.ReaderTest do
       )
 
     reader = start_supervised!(subscription)
-    assert_receive {:saved, "thread-1", 6}
+    assert_receive {:saved, ^key, 6}
     assert_receive {:reader_wire, _, %{"tag" => "probe"}}
     Process.exit(reader, :kill)
 
@@ -233,14 +341,36 @@ defmodule T3.RPC.ReaderTest do
                       "payload" => %{"threadId" => "thread-1", "afterSequence" => 6}
                     }}
 
-    assert T3.RPC.Reader.cursors(name) == %{"thread-1" => 6}
+    assert T3.RPC.Reader.cursors(name) == %{key => 6}
     assert :ok = T3.unsubscribe(name)
     assert :ok = T3.unsubscribe(name)
   end
 
   test "the thread API owns the stream and rejects unknown reader options" do
     assert_raise ArgumentError, fn -> T3.subscribe(thread(), streams: []) end
+    assert_raise ArgumentError, fn -> T3.subscribe("id", id: :only_for_specs) end
+
+    assert_raise ArgumentError, fn ->
+      T3.Thread.subscription_spec("id", catch_up: {"anything", %{}})
+    end
+
     assert_raise ArgumentError, fn -> T3.Thread.subscription_spec(thread(), max_retry: 2) end
+  end
+
+  test "thread commands cannot be replayed as health probes" do
+    for method <- ~w(orchestration.launchThread orchestration.dispatchCommand) do
+      opts = [
+        connect: fn -> flunk("must not connect") end,
+        on_event: forward_events(),
+        health_check: {method, %{}}
+      ]
+
+      assert_raise ArgumentError, ~r/read-only/, fn ->
+        T3.Thread.subscription_spec("thread-1", opts)
+      end
+
+      assert_raise ArgumentError, ~r/read-only/, fn -> T3.subscribe(thread(), opts) end
+    end
   end
 
   test "repeated stream rejection stops a supervised reader with a sanitized reason", %{url: url} do
