@@ -6,6 +6,21 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Thread lifecycle validation (0.5.0)
+
+On 2026-12-17, all six opt-in tests passed against an isolated T3 Code 0.1.16
+server on macOS with Elixir 1.20.5 and OTP 29.1.2. The tests covered HTTP,
+RPC, MCP discovery and reads, and disposable text and PNG uploads, downloads
+and deletion. The SDK catalogs remain pinned to upstream revision
+`d8a52dda31d8e2fe65b183cc97d1e4457d9c2396`.
+
+A separate live check launched a run in an empty project with a default
+model. The SDK received the snapshot and synchronization marker, waited for
+the expected structured output, read the thread, and recovered the same
+result after reconnecting with the saved IDs. A second run went from
+`interrupt_requested` to `interrupted`. Both subscriptions shut down cleanly.
+Restart continuations and failure paths were exercised with local fixtures.
+
 ## Resume and bounded work validation (0.3.0)
 
 All 96 local tests passed (six opt-in live tests excluded), including cursor
@@ -49,7 +64,7 @@ and [recorded payloads](docs/BOARD_EVENTS.md).
 The project targets OTP 29. `.mise.toml` pins OTP 29.1.2 and Elixir 1.20.5
 (compiled for OTP 29). The GitHub Actions workflow checks this same pair on:
 
-- Ubuntu 24.04.
+- Ubuntu 24.04, which also tests Elixir 1.18 / OTP 27 and 1.19 / OTP 28.
 - macOS 15, including Exile's native build.
 
 Every pairing compiles and tests with warnings treated as errors. The primary

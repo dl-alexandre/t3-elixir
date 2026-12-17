@@ -1,14 +1,15 @@
 # Launch and follow a thread
 
-These helpers are available in the 0.5.0 development checkout. They start real
-work on the selected T3 project. For a read-only client, use
+These helpers are available starting in 0.5.0. Launching a thread starts
+real work on the selected T3 project. For a read-only client, use
 `T3.thread(project, thread_id, run_id)` to follow an existing run instead.
 
 ## Start a run and wait for its outcome
 
-Set `T3_PROJECT_ID` to a project you can operate on. You can find it with
-`T3.Projects.list/1`. Approve the requested MCP scopes in the browser.
-The example uses one MCP connection and needs no WebSocket credentials.
+Set `T3_PROJECT_ID` to the ID of a project with a default model. You can
+find the project with `T3.Projects.list/1`. Approve the requested MCP scopes
+in the browser. The example uses one MCP connection and needs no WebSocket
+credentials.
 
 ```elixir
 url = System.get_env("T3_MCP_URL", "http://127.0.0.1:3773/mcp")
@@ -37,9 +38,23 @@ end
 
 The first 80 graphemes of the first nonblank line become the title. Supply
 `:title` when the prompt contains private details that should stay out of a
-thread list. The full message is sent unchanged. For model selection, worktrees
-or other launch options use `T3.Threads.launch/2` with T3's wire arguments and
-attach to the returned IDs with `T3.thread/3`.
+thread list. The full message is sent unchanged.
+
+If the project has no default model, set one in T3 or pass a model explicitly
+with `T3.Threads.launch/2`. Choose the provider instance ID and model ID from
+`T3.call_tool(client, "orchestrator_capabilities")`. The lower-level launch
+also accepts T3's worktree and other wire options.
+
+```elixir
+{:ok, reply} = T3.Threads.launch(client, %{
+  "projectId" => project_id,
+  "title" => "Test summary",
+  "message" => "Summarize the failing tests.",
+  "modelSelection" => %{"instanceId" => provider_instance_id, "model" => model_id}
+})
+{:ok, %{"threadId" => thread_id, "runId" => run_id}} = T3.Result.data(reply)
+thread = T3.thread(project, thread_id, run_id)
+```
 
 A successful wait returns `{:ok, %T3.Thread.Result{}}`. Check `result.status`
 for the outcome, including `"failed"` and `"interrupted"`. Ordinary assistant text

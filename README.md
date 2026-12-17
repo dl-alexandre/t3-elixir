@@ -29,10 +29,10 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 Add the Hex dependency:
 
 ```elixir
-{:t3, "~> 0.4.2"}
+{:t3, "~> 0.5.0"}
 ```
 
-For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.4.2"}`.
+For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.0"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
@@ -42,11 +42,10 @@ No JavaScript runtime or Python is required to use the SDK.
 
 ## Launch and follow a run
 
-The 0.5.0 development checkout adds a thread API. Use a local path dependency
-for this example. The 0.4.2 release has the lower-level `T3.Threads` helpers.
-
-With a connected MCP client approved for `orchestration:operate` and a project
-ID, start work and wait for its outcome.
+Starting in 0.5.0, you can launch a thread and wait for its outcome. Choose a
+project with a default model and connect an MCP client approved for
+`orchestration:read` and `orchestration:operate`. Use `T3.Threads` for lower-level
+operations.
 
 ```elixir
 project = T3.project(client, project_id)
@@ -305,4 +304,5 @@ The package/application name is `t3`, maintained in `dl-alexandre/t3-elixir`.
 
 The local fixture suite excludes live tests by default. See [LIVE_TESTING.md](LIVE_TESTING.md)
 for opt-in read-only probes and [RELEASE.md](https://github.com/dl-alexandre/t3-elixir/blob/main/RELEASE.md) for the CI matrix and publication
-checklist. GitHub Actions is configured for Linux/macOS with Elixir 1.20.5 / OTP 29.1.2.
+checklist. GitHub Actions checks Elixir 1.18 / OTP 27, 1.19 / OTP 28 and
+1.20.5 / OTP 29.1.2 on Linux, plus 1.20.5 / OTP 29.1.2 on macOS.

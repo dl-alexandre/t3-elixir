@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — Unreleased
+## 0.5.0 — 2026-12-17
 
 - Bind an MCP client with `T3.project/3` and launch a run with
   `T3.start_thread/3`. Reattach with `T3.thread/3`, wait with `T3.await/2`
@@ -12,6 +12,9 @@
 - Add optional retry limits to `T3.RPC.Reader`. Report the failure stage,
   sanitized reason and scheduled delay in telemetry, and signal exhausted retries.
 - Report upstream contract drift and warn when tracked sources change again.
+- Require Mint 1.12.1 or later and HPAX 1.1.1 or later within their 1.x series
+  to include upstream HTTP and TLS security fixes. Update both dependencies
+  if your application locks older versions.
 
 ## 0.4.2 — 2026-12-02
 

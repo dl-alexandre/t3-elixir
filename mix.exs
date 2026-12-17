@@ -1,7 +1,7 @@
 defmodule T3.MixProject do
   use Mix.Project
 
-  @version "0.5.0-dev"
+  @version "0.5.0"
 
   def project do
     [
@@ -45,6 +45,9 @@ defmodule T3.MixProject do
       deps: [
         {:conduit_mcp, "~> 0.11.0"},
         {:finch, "~> 0.24 or ~> 0.25"},
+        # Keep the HTTP security fixes when an application already locks Mint and HPAX.
+        {:mint, ">= 1.12.1 and < 2.0.0"},
+        {:hpax, ">= 1.1.1 and < 2.0.0"},
         {:telemetry, "~> 1.0"},
         {:mint_web_socket, "~> 1.0"},
         {:exile, "~> 0.15.0"},

@@ -27,7 +27,9 @@ defmodule T3 do
   defdelegate project(client, project_id, opts \\ []), to: T3.Project, as: :new
 
   @doc """
-  Launch one run in a new project thread. Requires MCP operate access.
+  Launch one run in a new project thread using the project's default model.
+  Requires MCP operate access. To choose a model explicitly, pass
+  `"modelSelection"` to `T3.Threads.launch/2`.
 
   Pass `:title` to override the first 80 characters of the prompt's first line.
   Use `:output_schema` for structured results and `:client_request_id` for a
