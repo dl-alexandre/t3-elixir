@@ -50,6 +50,11 @@ defmodule T3.RPC.Reader do
   connections. It runs every `:health_interval` (30 seconds), with a
   `:health_timeout` (5 seconds). A failed probe reconnects. Disabled by default.
 
+  The `[:t3, :rpc, :reader, :status]` telemetry event reports `:connected` or
+  `:reconnecting`. Reconnects include the scheduled `:delay_ms` measurement
+  and `:stage` and `:reason` metadata. Reasons use a fixed set of categories.
+  Provider errors, server messages, stream identifiers and credentials are omitted.
+
   See the board integration guide for a complete supervision example. Credentials
   and callback state are omitted from process status output.
   """
@@ -146,15 +151,15 @@ defmodule T3.RPC.Reader do
                 {:noreply, state}
 
               {:error, reason} ->
-                {:noreply, retry(state, reason)}
+                {:noreply, retry(state, :establish, reason)}
             end
 
           {:error, reason} ->
-            {:noreply, retry(state, reason)}
+            {:noreply, retry(state, :connect, reason)}
         end
 
       {:error, reason} ->
-        {:noreply, retry(state, reason)}
+        {:noreply, retry(state, :credentials, reason)}
     end
   end
 
@@ -166,7 +171,7 @@ defmodule T3.RPC.Reader do
         {:noreply, state}
 
       {:error, reason} ->
-        {:noreply, retry(state, reason)}
+        {:noreply, retry(state, :health_check, reason)}
     end
   end
 
@@ -189,14 +194,17 @@ defmodule T3.RPC.Reader do
     end)
   end
 
-  def handle_info({:t3_rpc, id, {kind, _}}, state) when kind in [:done, :error] do
-    if Map.has_key?(state.ids, id),
-      do: {:noreply, retry(state, :stream_ended)},
-      else: {:noreply, state}
+  def handle_info({:t3_rpc, id, {kind, value}}, state) when kind in [:done, :error] do
+    if Map.has_key?(state.ids, id) do
+      reason = if kind == :done, do: :completed, else: value
+      {:noreply, retry(state, :stream, reason)}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:EXIT, rpc, _}, %{rpc: rpc} = state) when is_pid(rpc),
-    do: {:noreply, retry(state, :connection_closed)}
+    do: {:noreply, retry(state, :connection, :closed)}
 
   def handle_info(_, state), do: {:noreply, state}
 
@@ -224,16 +232,21 @@ defmodule T3.RPC.Reader do
 
   defp catch_up(_, _), do: :ok
 
-  defp retry(state, _reason) do
+  defp retry(state, stage, reason) do
     close(state)
     # close/1 waits for the old RPC process to stop before discarding its messages.
     # Its request IDs may be reused by the next connection.
     flush_old_messages()
     :ok = state.callback.({:status, :disconnected})
-    telemetry_status(:reconnecting)
     spread = round(state.delay * state.jitter)
     delay = state.delay + if(spread > 0, do: :rand.uniform(spread + 1) - 1, else: 0)
     delay = min(delay, state.max)
+
+    telemetry_status(:reconnecting, %{delay_ms: delay}, %{
+      stage: stage,
+      reason: reason_kind(reason)
+    })
+
     if state.drain_timer, do: Process.cancel_timer(elem(state.drain_timer, 0))
 
     schedule(
@@ -273,7 +286,7 @@ defmodule T3.RPC.Reader do
 
         case RPC.ack(state.rpc, id) do
           :ok -> {:noreply, %{state | delay: state.min, deferred: Map.delete(state.deferred, id)}}
-          {:error, reason} -> {:noreply, retry(state, reason)}
+          {:error, reason} -> {:noreply, retry(state, :ack, reason)}
         end
 
       {:error, :busy} ->
@@ -355,8 +368,32 @@ defmodule T3.RPC.Reader do
   defp valid_health?({method, payload}), do: is_binary(method) and is_map(payload)
   defp valid_health?(_), do: false
 
-  defp telemetry_status(status),
-    do: :telemetry.execute([:t3, :rpc, :reader, :status], %{count: 1}, %{status: status})
+  defp reason_kind(%T3.Error{kind: kind}), do: reason_kind(kind)
+
+  defp reason_kind(kind)
+       when kind in [
+              :closed,
+              :completed,
+              :configuration,
+              :http,
+              :local_auth,
+              :overloaded,
+              :protocol,
+              :rpc,
+              :timeout,
+              :transport
+            ],
+       do: kind
+
+  defp reason_kind(_), do: :unknown
+
+  defp telemetry_status(status, measurements \\ %{}, metadata \\ %{}) do
+    :telemetry.execute(
+      [:t3, :rpc, :reader, :status],
+      Map.put(measurements, :count, 1),
+      Map.put(metadata, :status, status)
+    )
+  end
 
   defp schedule_health(%{health: nil}), do: :ok
 

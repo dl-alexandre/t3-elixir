@@ -1,7 +1,7 @@
 # Resume cursors, ordering and inventory
 
-The Reader checkpoint hooks and Cursor helper are new in the unreleased 0.3.0
-checkout. Low-level wire payload options also work in earlier SDK versions.
+Version 0.3.0 introduced Reader checkpoint hooks and the Cursor helper.
+Low-level wire payload options also work in earlier SDK versions.
 
 The pinned T3 contract supports resumable subscriptions, but they remain
 state-oriented streams. A resume request can fall back to a current snapshot;

@@ -8,6 +8,7 @@ defmodule T3.DocumentationTest do
     "RELEASE.md",
     "CONTRIBUTING.md",
     "docs/AUTHENTICATION.md",
+    "docs/THREADS.md",
     "docs/BOARD_READER.md",
     "docs/BOARD_EVENTS.md",
     "docs/STREAM_CONTRACT.md",

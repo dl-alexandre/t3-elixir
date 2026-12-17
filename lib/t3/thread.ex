@@ -1,0 +1,231 @@
+defmodule T3.Thread do
+  @moduledoc """
+  A handle to a specific run in a T3 thread.
+
+  Use `T3.start_thread/3` to launch work or `T3.thread/3` to resume tracking
+  known IDs. Waiting and interrupting always specify both IDs. A subscription
+  follows the whole thread, including subsequent runs, until stopped.
+  """
+
+  alias T3.{Error, Project, Threads}
+  alias T3.RPC.Reader
+
+  @derive {Inspect, only: [:thread_id, :run_id, :link]}
+  @enforce_keys [:project, :thread_id, :run_id]
+  defstruct [:project, :thread_id, :run_id, :link]
+
+  @type t :: %__MODULE__{
+          project: Project.t(),
+          thread_id: String.t(),
+          run_id: String.t(),
+          link: String.t() | nil
+        }
+
+  defmodule Result do
+    @moduledoc """
+    Outcome of a wait or a cancellation request. Check `status` for the run's
+    outcome. `output` is the structured output requested at launch, when supplied.
+    `raw` retains the complete tool data, including any `resultRun`.
+    """
+    @derive {Inspect, only: [:thread_id, :run_id, :status]}
+    @enforce_keys [:thread_id, :run_id, :status, :raw]
+    defstruct [:thread_id, :run_id, :status, :output, :raw]
+
+    @type t :: %__MODULE__{
+            thread_id: String.t(),
+            run_id: String.t() | nil,
+            status: String.t(),
+            output: term(),
+            raw: map()
+          }
+  end
+
+  @doc false
+  @spec attach(Project.t(), String.t(), String.t()) :: t()
+  def attach(%Project{} = project, thread_id, run_id) do
+    unless present?(thread_id) and present?(run_id) do
+      raise ArgumentError, "expected nonempty thread and run IDs"
+    end
+
+    %__MODULE__{project: project, thread_id: thread_id, run_id: run_id}
+  end
+
+  @doc false
+  @spec start(Project.t(), String.t(), keyword()) :: {:ok, t()} | {:error, Error.t()}
+  def start(%Project{} = project, message, opts) do
+    opts = Keyword.validate!(opts, [:title, :client_request_id, :output_schema])
+    unless present?(message), do: raise(ArgumentError, "expected a nonempty message")
+
+    title =
+      Keyword.get_lazy(opts, :title, fn ->
+        message |> String.trim() |> String.split("\n", parts: 2) |> hd() |> String.slice(0, 80)
+      end)
+
+    unless present?(title), do: raise(ArgumentError, "expected a nonempty title")
+
+    args =
+      %{"projectId" => project.id, "title" => title, "message" => message}
+      |> put_option("clientRequestId", opts[:client_request_id])
+      |> put_option("outputSchema", opts[:output_schema])
+
+    with {:ok, envelope} <- Threads.launch(project.client, args),
+         {:ok, data} <- T3.Result.data(envelope) do
+      if data["projectId"] == project.id and present?(data["threadId"]) and
+           present?(data["runId"]) do
+        thread = attach(project, data["threadId"], data["runId"])
+        {:ok, %{thread | link: data["link"]}}
+      else
+        invalid_reply("launch", data)
+      end
+    end
+  end
+
+  @doc false
+  @spec await(t(), keyword()) :: {:ok, Result.t()} | {:error, Error.t()}
+  def await(%__MODULE__{} = thread, opts) do
+    opts =
+      Keyword.validate!(opts, [:until_output, :until_delegated_work_settled, timeout: 30_000])
+
+    timeout = opts[:timeout]
+
+    unless is_integer(timeout) and timeout > 0,
+      do: raise(ArgumentError, "expected a positive timeout in milliseconds")
+
+    args =
+      target(thread)
+      |> put_option("untilOutput", opts[:until_output])
+      |> put_option("untilDelegatedWorkSettled", opts[:until_delegated_work_settled])
+
+    wait(thread.project.client, args, now_ms() + timeout)
+  end
+
+  # Leave room for the response inside the client's transport timeout. Never
+  # reset the caller's deadline when the server's shorter wait expires.
+  defp wait(client, args, deadline) do
+    remaining = deadline - now_ms()
+
+    if remaining <= 0 do
+      timeout(nil)
+    else
+      budget = client.timeout - min(1_000, div(client.timeout, 5))
+      wait_ms = min(45_000, min(budget, remaining))
+      bounded = %{client | timeout: min(client.timeout, remaining)}
+
+      with {:ok, envelope} <- Threads.wait(bounded, Map.put(args, "timeoutMs", wait_ms)),
+           {:ok, data} <- T3.Result.data(envelope) do
+        cond do
+          not matches_target?(data, args) or not is_boolean(data["timedOut"]) ->
+            invalid_reply("wait", data)
+
+          not data["timedOut"] ->
+            {:ok, result(data)}
+
+          Map.has_key?(data, "next") ->
+            timeout(data)
+
+          true ->
+            wait(client, args, deadline)
+        end
+      end
+    end
+  end
+
+  @doc false
+  @spec cancel(t(), keyword()) :: {:ok, Result.t()} | {:error, Error.t()}
+  def cancel(%__MODULE__{} = thread, opts) do
+    opts = Keyword.validate!(opts, [:reason, :client_request_id])
+
+    args =
+      target(thread)
+      |> put_option("reason", opts[:reason])
+      |> put_option("clientRequestId", opts[:client_request_id])
+
+    with {:ok, envelope} <- Threads.interrupt(thread.project.client, args),
+         {:ok, data} <- T3.Result.data(envelope) do
+      inactive =
+        data["threadId"] == thread.thread_id and
+          match?(%{"status" => "no_active_run", "runId" => nil}, data)
+
+      if inactive or matches_target?(data, args),
+        do: {:ok, result(data)},
+        else: invalid_reply("interrupt", data)
+    end
+  end
+
+  @doc """
+  Return a child specification for a reconnecting subscription in your supervisor.
+
+  Accepts the same options as `T3.subscribe/2`. A restart establishes a fresh
+  subscription with a snapshot. It never reissues the launch command.
+  """
+  @spec subscription_spec(t(), keyword()) :: Supervisor.child_spec()
+  def subscription_spec(%__MODULE__{} = thread, opts \\ []) do
+    case reader_options(thread, opts) do
+      {:ok, options} ->
+        Supervisor.child_spec({Reader, options},
+          id: {__MODULE__, thread.project.id, thread.thread_id},
+          restart: :transient
+        )
+
+      {:error, error} ->
+        raise ArgumentError, error.message
+    end
+  end
+
+  @doc false
+  @spec subscribe(t(), keyword()) :: GenServer.on_start()
+  def subscribe(%__MODULE__{} = thread, opts) do
+    with {:ok, options} <- reader_options(thread, opts), do: Reader.start_link(options)
+  end
+
+  defp reader_options(%{project: project, thread_id: id}, opts) do
+    opts = Keyword.validate!(opts, connect: project.connect, on_event: project.on_event)
+
+    if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
+      stream = %{
+        key: id,
+        method: "orchestration.subscribeThread",
+        payload: %{"threadId" => id, "requestCompletionMarker" => true},
+        resume: true
+      }
+
+      {:ok, Keyword.put(opts, :streams, [stream])}
+    else
+      {:error,
+       %Error{
+         kind: :configuration,
+         message: "subscription requires :connect and :on_event callbacks"
+       }}
+    end
+  end
+
+  defp target(thread), do: %{"threadId" => thread.thread_id, "runId" => thread.run_id}
+
+  defp matches_target?(data, args) do
+    data["threadId"] == args["threadId"] and data["runId"] == args["runId"] and
+      present?(data["status"])
+  end
+
+  defp result(data) do
+    %Result{
+      thread_id: data["threadId"],
+      run_id: data["runId"],
+      status: data["status"],
+      output: data["output"],
+      raw: data
+    }
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+  defp present?(value), do: is_binary(value) and String.trim(value) != ""
+  defp put_option(args, _, nil), do: args
+  defp put_option(args, key, value), do: Map.put(args, key, value)
+
+  defp invalid_reply(operation, data),
+    do:
+      {:error,
+       %Error{kind: :protocol, message: "unexpected thread #{operation} response", details: data}}
+
+  defp timeout(data),
+    do: {:error, %Error{kind: :timeout, message: "thread wait timed out", details: data}}
+end

@@ -13,6 +13,7 @@ lists every operation, its source revision, authentication and coverage limits.
 ## Documentation
 
 - This README: installation and interface examples.
+- [Launch and follow a thread](docs/THREADS.md) with optional live updates.
 - [Authentication](docs/AUTHENTICATION.md): MCP, native credentials, guest cookies and media tickets.
 - [Troubleshooting](docs/TROUBLESHOOTING.md): errors, scopes, lifecycle and stream ACKs.
 - [Stream contract](docs/STREAM_CONTRACT.md): resume cursors, ordering and full inventory.
@@ -38,6 +39,27 @@ Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
 Mint.WebSocket for WebSocket framing, Multipart for uploads, Exile for subprocess IO/lifecycle, and ExDoc
 for documentation. Exile builds native code and requires a C compiler and `make`.
 No JavaScript runtime or Python is required to use the SDK.
+
+## Launch and follow a run
+
+The 0.5.0 development checkout adds a thread API. Use a local path dependency
+for this example. The 0.4.2 release has the lower-level `T3.Threads` helpers.
+
+With a connected MCP client approved for `orchestration:operate` and a project
+ID, start work and wait for that specific run.
+
+```elixir
+project = T3.project(client, project_id)
+{:ok, thread} = T3.start_thread(project, "Fix the failing tests")
+{:ok, result} = T3.await(thread, timeout: :timer.minutes(10))
+result.status
+```
+
+Check the returned status even when the wait succeeds. Use `T3.cancel(thread)`
+to interrupt the run or `T3.thread(project, thread_id, run_id)` to resume
+tracking it later. For streaming, supply native RPC credentials and an event
+callback to `T3.subscribe/2`. The [thread guide](docs/THREADS.md) covers
+sign-in, structured output, timeouts and supervised subscriptions.
 
 ## MCP: sign in and list threads
 

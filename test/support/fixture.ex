@@ -51,7 +51,7 @@ defmodule T3.TestFixture do
         send_resp(conn, 401, "")
 
       true ->
-        rpc(conn, JSON.decode!(body))
+        rpc(assign(conn, :tool, opts[:tool]), JSON.decode!(body))
     end
   end
 
@@ -86,6 +86,10 @@ defmodule T3.TestFixture do
             ],
             nextCursor: "page-2"
           })
+
+        %{"method" => "tools/call", "id" => id, "params" => params}
+        when is_function(conn.assigns.tool, 2) ->
+          reply(conn, id, conn.assigns.tool.(params["name"], params["arguments"]))
 
         %{"method" => "tools/call", "id" => _id, "params" => %{"name" => "http_error"}} ->
           send_resp(conn, 503, "")

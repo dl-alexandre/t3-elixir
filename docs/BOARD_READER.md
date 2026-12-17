@@ -1,6 +1,7 @@
 # A supervised local board reader
 
-These helpers require `{:t3, "~> 0.2.0"}`; version 0.1.0 does not include them.
+Version 0.2.0 introduced the supervised reader and board helpers. Use 0.4.2
+or later for ordered delivery of back-to-back chunks.
 
 Use `T3.LocalAuth` and `T3.RPC.Reader` for a service that reads its own localhost
 T3 installation. No browser or OAuth approval is needed at service startup. The
@@ -163,7 +164,7 @@ unary reads retain their finite call deadline.
 
 ## Optional bounded asynchronous work
 
-The queue and busy-admission protocol require the unreleased 0.3.0 checkout.
+Version 0.3.0 introduced the work queue and the `{:error, :busy}` response.
 
 The default synchronous callback ACKs after processing. For best-effort work
 that can be reconciled from a later snapshot, put a `T3.RPC.WorkQueue` before the

@@ -137,7 +137,7 @@ defmodule T3Test do
       end)
       |> Enum.find(&(&1["method"] == "initialize"))
 
-    assert request["params"]["clientInfo"]["version"] == "0.4.2"
+    assert request["params"]["clientInfo"]["version"] == to_string(Application.spec(:t3, :vsn))
   end
 
   defp collect_requests(acc) do

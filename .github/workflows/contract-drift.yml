@@ -1,0 +1,42 @@
+name: Upstream contract drift
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 8 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Compare upstream interface sources with the SDK pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(jq -er '.ref | select(test("^[0-9a-f]{40}$"))' priv/t3/upstream.json)
+          repo="https://github.com/pingdotgg/t3code"
+          # Fetch only Git metadata. Never check out or run upstream code.
+          dir=$(mktemp -d)
+          git init --bare -q "$dir"
+          git -C "$dir" fetch --no-tags --depth=1 --filter=blob:none "$repo.git" \
+            "${pin}:refs/heads/pinned" refs/heads/main:refs/heads/current
+          current=$(git -C "$dir" rev-parse current)
+          changes=$(git -C "$dir" diff --name-status --no-renames pinned current -- \
+            packages/contracts/src/{environmentHttp,orchestrationV2,rpc}.ts \
+            'packages/contracts/src/*Mcp.ts' 'apps/server/src/mcp/toolkits/*/tools.ts' \
+            apps/server/src/{http,guest/http,device/DeviceHubProxy,preview/ServerBrowserStream,cli/app}.ts)
+          echo "[Compare the SDK pin with upstream]($repo/compare/$pin...$current)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$changes" ]]; then
+            echo "::warning::Upstream interface sources changed. Review the job summary before updating the pin."
+            printf '\nChanged files for review\n\n```text\n%s\n```\n' "$changes" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No changes in the tracked interface sources." >> "$GITHUB_STEP_SUMMARY"
+          fi
