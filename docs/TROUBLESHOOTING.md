@@ -60,9 +60,22 @@ wall-clock limits apply even to a blocked callback. Increase bounds deliberately
 for a long media stream. SSE comments/heartbeats do not produce data events;
 reconnect and Last-Event-ID handling are caller-owned.
 
-There is no automatic replay after disconnect. Reconnect explicitly after closing
-the old connection. After a mutation timeout, inspect T3 state before retrying;
-work may already have started.
+Low-level calls are never replayed after disconnect. After a mutation timeout,
+inspect T3 state before retrying because work may already have started.
+
+`T3.subscribe/2` tries five reconnects by default. An acknowledged chunk resets
+the count. The low-level `T3.RPC.Reader` defaults to unlimited retries. Set
+`:max_reconnects` to change either limit. When retries run out, the callback
+receives `{:status, {:stopped, %{stage: stage, reason: reason}}}` and the reader
+exits normally. Check thread existence and access before restarting it.
+
+Observe `[:t3, :rpc, :reader, :status]` with `:telemetry`. On reconnect,
+`measurements.delay_ms` gives the scheduled delay. `metadata.stage` identifies
+`:credentials`, `:connect`, `:establish`, `:stream`, `:connection`, `:health_check`
+or `:ack`. `metadata.reason` reports a category such as `:timeout`, `:overloaded`
+or `:completed`. Unrecognized causes become `:unknown`. Credentials and server
+response bodies are omitted. A `:stopped` event includes the same failure
+metadata without a retry delay.
 
 ## CLI/native build issues
 

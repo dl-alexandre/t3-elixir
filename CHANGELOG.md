@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — Unreleased
+
+- Bind an MCP client with `T3.project/3` and launch a run with
+  `T3.start_thread/3`. Reattach with `T3.thread/3`, wait with `T3.await/2`
+  and interrupt the selected run with `T3.cancel/2`. Waits follow restarts,
+  preserve structured output and distinguish server instructions, deadlines
+  and transport timeouts.
+- Add `T3.subscribe/2`, bounded `T3.unsubscribe/2` and `T3.Thread.subscription_spec/2`
+  with named readers, cursor persistence and five reconnects by default.
+- Add optional retry limits to `T3.RPC.Reader`. Report the failure stage,
+  sanitized reason and scheduled delay in telemetry, and signal exhausted retries.
+- Report upstream contract drift and warn when tracked sources change again.
+
 ## 0.4.2 — 2026-12-02
 
 - Fix `T3.RPC` stopping the connection when the server sends a second

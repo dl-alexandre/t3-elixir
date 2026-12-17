@@ -1,12 +1,12 @@
 # Release readiness
 
-The SDK builds a local `t3-0.3.0.tar` archive for the `t3` release on Hex.
+The SDK builds a local `t3-VERSION.tar` archive using the version in `mix.exs`.
 The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 0.1.0 release scope by the maintainer's decision.
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
-## Resume and bounded work validation (0.3.0, unpublished)
+## Resume and bounded work validation (0.3.0)
 
 All 96 local tests passed (six opt-in live tests excluded), including cursor
 checkpoint/ACK ordering, busy queue admission, worker ordering/failure/timeout,
@@ -23,7 +23,7 @@ Bearer tickets are reusable until server/parent expiry; DPoP proofs retain their
 anti-replay requirement. Ticket caching remains opt-in and disabled by default.
 See [stream contracts](docs/STREAM_CONTRACT.md) and
 [authentication](docs/AUTHENTICATION.md). No durable audit stream or generic
-cross-stream total ordering is claimed. This version is not yet published.
+cross-stream total ordering is claimed.
 
 ## Board reader validation (0.2.0)
 
@@ -119,8 +119,8 @@ CI also passed for commit `197c5d3f1730a2a46855d0d22ea28b57b2aaed1c` in
 
 ## Before publishing a release
 
-1. The chosen Hex package and OTP application name are `t3`, next version `0.3.0`.
-   Recheck name availability before first publication; a lookup does not reserve it.
+1. Confirm the release version in `mix.exs`, the changelog and the installation
+   examples. Remove any development suffix before tagging a stable release.
 2. The SDK repository is `https://github.com/dl-alexandre/t3-elixir`. Source and
    homepage links and GitHub maintainer identity are configured in `mix.exs`.
    Confirm the intended Hex owner and repository visibility before publication.

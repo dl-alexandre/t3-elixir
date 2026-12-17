@@ -1,7 +1,7 @@
 defmodule T3.MixProject do
   use Mix.Project
 
-  @version "0.4.2"
+  @version "0.5.0-dev"
 
   def project do
     [
@@ -13,7 +13,7 @@ defmodule T3.MixProject do
       elixir: "~> 1.18",
       docs: [
         main: "readme",
-        source_ref: "v#{@version}",
+        source_ref: if(String.ends_with?(@version, "-dev"), do: "main", else: "v#{@version}"),
         extras: [
           "README.md",
           "INTERFACES.md",
@@ -21,6 +21,7 @@ defmodule T3.MixProject do
           "LIVE_TESTING.md",
           "CONTRIBUTING.md",
           "docs/AUTHENTICATION.md",
+          "docs/THREADS.md",
           "docs/BOARD_READER.md",
           "docs/BOARD_EVENTS.md",
           "docs/STREAM_CONTRACT.md",
@@ -37,7 +38,7 @@ defmodule T3.MixProject do
             "https://github.com/pingdotgg/t3code/blob/main/docs/user/outside-agents.md"
         },
         files:
-          ~w(lib priv examples mix.exs README.md INTERFACES.md LIVE_TESTING.md RELEASE.md CONTRIBUTING.md docs/AUTHENTICATION.md docs/BOARD_READER.md docs/BOARD_EVENTS.md docs/STREAM_CONTRACT.md docs/TROUBLESHOOTING.md LICENSE CHANGELOG.md .formatter.exs)
+          ~w(lib priv examples mix.exs README.md INTERFACES.md LIVE_TESTING.md RELEASE.md CONTRIBUTING.md docs/AUTHENTICATION.md docs/THREADS.md docs/BOARD_READER.md docs/BOARD_EVENTS.md docs/STREAM_CONTRACT.md docs/TROUBLESHOOTING.md LICENSE CHANGELOG.md .formatter.exs)
       ],
       start_permanent: Mix.env() == :prod,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),

@@ -46,15 +46,37 @@ defmodule T3.RPC.Reader do
   (30 seconds). A successfully consumed chunk resets it. `:jitter` defaults to
   0.2 (set zero in deterministic tests).
 
+  `:max_reconnects` limits consecutive reconnection attempts without an
+  acknowledged chunk. The default is `:infinity`. Zero disables retries.
+  When the budget runs out, the reader delivers
+  `{:status, {:stopped, %{stage: stage, reason: reason}}}` and exits normally.
+  A finite limit uses a transient child spec so supervision honors that stop.
+
   Set `:health_check` to a read-only `{method, payload}` to detect half-open idle
   connections. It runs every `:health_interval` (30 seconds), with a
   `:health_timeout` (5 seconds). A failed probe reconnects. Disabled by default.
+
+  The `[:t3, :rpc, :reader, :status]` telemetry event reports `:connected`,
+  `:reconnecting` or `:stopped`. Reconnects include the scheduled `:delay_ms`
+  measurement. Both retries and exhausted retries include `:stage` and
+  `:reason` metadata. Reasons use a fixed set of categories.
+  Provider errors, server messages, stream identifiers and credentials are omitted.
 
   See the board integration guide for a complete supervision example. Credentials
   and callback state are omitted from process status output.
   """
   use GenServer
   alias T3.RPC
+
+  @doc false
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
+  def child_spec(opts) do
+    spec = super(opts)
+
+    if Keyword.get(opts, :max_reconnects, :infinity) == :infinity,
+      do: spec,
+      else: Map.put(spec, :restart, :transient)
+  end
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do
@@ -79,6 +101,7 @@ defmodule T3.RPC.Reader do
     min = Keyword.get(opts, :min_backoff, 500)
     max = Keyword.get(opts, :max_backoff, 30_000)
     jitter = Keyword.get(opts, :jitter, 0.2)
+    max_reconnects = Keyword.get(opts, :max_reconnects, :infinity)
     health = Keyword.get(opts, :health_check)
     interval = Keyword.get(opts, :health_interval, 30_000)
     health_timeout = Keyword.get(opts, :health_timeout, 5_000)
@@ -91,6 +114,7 @@ defmodule T3.RPC.Reader do
          length(Enum.uniq_by(streams, & &1.key)) == length(streams) and
          is_integer(min) and min > 0 and is_integer(max) and max >= min and
          is_number(jitter) and jitter >= 0 and jitter <= 1 and
+         (max_reconnects == :infinity or (is_integer(max_reconnects) and max_reconnects >= 0)) and
          valid_health?(health) and is_integer(interval) and interval > 0 and
          is_integer(health_timeout) and health_timeout > 0 and
          is_function(load_cursor, 1) and is_function(save_cursor, 2) and
@@ -105,6 +129,8 @@ defmodule T3.RPC.Reader do
         min: min,
         max: max,
         delay: min,
+        reconnects: 0,
+        max_reconnects: max_reconnects,
         jitter: jitter,
         health: health,
         health_interval: interval,
@@ -146,15 +172,15 @@ defmodule T3.RPC.Reader do
                 {:noreply, state}
 
               {:error, reason} ->
-                {:noreply, retry(state, reason)}
+                retry(state, :establish, reason)
             end
 
           {:error, reason} ->
-            {:noreply, retry(state, reason)}
+            retry(state, :connect, reason)
         end
 
       {:error, reason} ->
-        {:noreply, retry(state, reason)}
+        retry(state, :credentials, reason)
     end
   end
 
@@ -166,7 +192,7 @@ defmodule T3.RPC.Reader do
         {:noreply, state}
 
       {:error, reason} ->
-        {:noreply, retry(state, reason)}
+        retry(state, :health_check, reason)
     end
   end
 
@@ -183,20 +209,24 @@ defmodule T3.RPC.Reader do
     Enum.reduce_while(state.deferred, {:noreply, state}, fn {id, {key, values}},
                                                             {:noreply, acc} ->
       case consume_chunk(acc, id, key, values) do
+        {:stop, _, _} = stop -> {:halt, stop}
         {:noreply, %{rpc: nil} = next} -> {:halt, {:noreply, next}}
         result -> {:cont, result}
       end
     end)
   end
 
-  def handle_info({:t3_rpc, id, {kind, _}}, state) when kind in [:done, :error] do
-    if Map.has_key?(state.ids, id),
-      do: {:noreply, retry(state, :stream_ended)},
-      else: {:noreply, state}
+  def handle_info({:t3_rpc, id, {kind, value}}, state) when kind in [:done, :error] do
+    if Map.has_key?(state.ids, id) do
+      reason = if kind == :done, do: :completed, else: value
+      retry(state, :stream, reason)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:EXIT, rpc, _}, %{rpc: rpc} = state) when is_pid(rpc),
-    do: {:noreply, retry(state, :connection_closed)}
+    do: retry(state, :connection, :closed)
 
   def handle_info(_, state), do: {:noreply, state}
 
@@ -224,29 +254,28 @@ defmodule T3.RPC.Reader do
 
   defp catch_up(_, _), do: :ok
 
-  defp retry(state, _reason) do
+  defp retry(state, stage, reason) do
     close(state)
     # close/1 waits for the old RPC process to stop before discarding its messages.
     # Its request IDs may be reused by the next connection.
     flush_old_messages()
-    :ok = state.callback.({:status, :disconnected})
-    telemetry_status(:reconnecting)
-    spread = round(state.delay * state.jitter)
-    delay = state.delay + if(spread > 0, do: :rand.uniform(spread + 1) - 1, else: 0)
-    delay = min(delay, state.max)
     if state.drain_timer, do: Process.cancel_timer(elem(state.drain_timer, 0))
+    state = %{state | rpc: nil, ids: %{}, deferred: %{}, drain_timer: nil}
+    failure = %{stage: stage, reason: reason_kind(reason)}
 
-    schedule(
-      %{
-        state
-        | rpc: nil,
-          ids: %{},
-          deferred: %{},
-          drain_timer: nil,
-          delay: min(state.delay * 2, state.max)
-      },
-      delay
-    )
+    if state.reconnects == state.max_reconnects do
+      telemetry_status(:stopped, %{}, failure)
+      :ok = state.callback.({:status, {:stopped, failure}})
+      {:stop, :normal, state}
+    else
+      :ok = state.callback.({:status, :disconnected})
+      spread = round(state.delay * state.jitter)
+      delay = state.delay + if(spread > 0, do: :rand.uniform(spread + 1) - 1, else: 0)
+      delay = min(delay, state.max)
+      telemetry_status(:reconnecting, %{delay_ms: delay}, failure)
+      next = %{state | reconnects: state.reconnects + 1, delay: min(state.delay * 2, state.max)}
+      {:noreply, schedule(next, delay)}
+    end
   end
 
   defp schedule(state, delay) do
@@ -272,8 +301,12 @@ defmodule T3.RPC.Reader do
         state = commit_cursor(state, key, values)
 
         case RPC.ack(state.rpc, id) do
-          :ok -> {:noreply, %{state | delay: state.min, deferred: Map.delete(state.deferred, id)}}
-          {:error, reason} -> {:noreply, retry(state, reason)}
+          :ok ->
+            {:noreply,
+             %{state | delay: state.min, reconnects: 0, deferred: Map.delete(state.deferred, id)}}
+
+          {:error, reason} ->
+            retry(state, :ack, reason)
         end
 
       {:error, :busy} ->
@@ -355,8 +388,32 @@ defmodule T3.RPC.Reader do
   defp valid_health?({method, payload}), do: is_binary(method) and is_map(payload)
   defp valid_health?(_), do: false
 
-  defp telemetry_status(status),
-    do: :telemetry.execute([:t3, :rpc, :reader, :status], %{count: 1}, %{status: status})
+  defp reason_kind(%T3.Error{kind: kind}), do: reason_kind(kind)
+
+  defp reason_kind(kind)
+       when kind in [
+              :closed,
+              :completed,
+              :configuration,
+              :http,
+              :local_auth,
+              :overloaded,
+              :protocol,
+              :rpc,
+              :timeout,
+              :transport
+            ],
+       do: kind
+
+  defp reason_kind(_), do: :unknown
+
+  defp telemetry_status(status, measurements \\ %{}, metadata \\ %{}) do
+    :telemetry.execute(
+      [:t3, :rpc, :reader, :status],
+      Map.put(measurements, :count, 1),
+      Map.put(metadata, :status, status)
+    )
+  end
 
   defp schedule_health(%{health: nil}), do: :ok
 

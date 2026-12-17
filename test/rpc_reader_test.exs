@@ -24,6 +24,21 @@ defmodule T3.ReaderFixture.Socket do
           "values" => [%{"kind" => "snapshot", "snapshot" => %{"snapshotSequence" => 12}}]
         })
 
+      %{
+        "_tag" => "Request",
+        "tag" => "orchestration.subscribeThread",
+        "payload" => %{"threadId" => "deleted"},
+        "id" => id
+      } ->
+        push(owner, %{
+          "_tag" => "Exit",
+          "requestId" => id,
+          "exit" => %{
+            "_tag" => "Failure",
+            "cause" => [%{"_tag" => "Fail", "error" => "private details"}]
+          }
+        })
+
       # Like the live server on a fresh thread subscription: the snapshot and the
       # `synchronized` completion marker (and here one event) arrive as separate
       # frames without waiting for an Ack.
@@ -103,6 +118,245 @@ defmodule T3.RPC.ReaderTest do
       max_backoff: 80,
       jitter: 0
     ]
+  end
+
+  test "thread subscription resumes after reconnect without repeating the launch", %{url: url} do
+    owner = self()
+
+    project =
+      T3.project(T3.new(url: "http://localhost/mcp"), "project-1",
+        connect: fn -> {:ok, [url: url, token: "secret-ticket"]} end,
+        on_event: fn event ->
+          send(owner, {:stream, event})
+          :ok
+        end
+      )
+
+    thread = T3.thread(project, "thread-1", "run-1")
+    assert {:ok, reader} = T3.subscribe(thread)
+    assert_receive {:reader_socket, socket}
+
+    assert_receive {:reader_wire, ^socket,
+                    %{
+                      "tag" => "orchestration.subscribeThread",
+                      "payload" => %{"threadId" => "thread-1", "requestCompletionMarker" => true}
+                    }}
+
+    assert_receive {:stream, {:chunk, "thread-1", [%{"kind" => "snapshot"}]}}
+    assert_receive {:stream, {:chunk, "thread-1", [%{"kind" => "synchronized"}]}}
+    assert_receive {:stream, {:chunk, "thread-1", [%{"sequence" => 6}]}}
+    assert T3.RPC.Reader.cursors(reader) == %{"thread-1" => 6}
+    send(socket, :disconnect)
+    assert_receive {:stream, {:status, :disconnected}}
+    assert_receive {:reader_socket, replacement}
+
+    assert_receive {:reader_wire, ^replacement,
+                    %{"payload" => %{"threadId" => "thread-1", "afterSequence" => 6}}}
+
+    monitor = Process.monitor(replacement)
+    assert :ok = T3.unsubscribe(reader)
+    assert_receive {:DOWN, ^monitor, :process, ^replacement, _}
+    assert :ok = T3.unsubscribe(reader)
+  end
+
+  defp thread(id \\ "thread-1") do
+    project = T3.project(T3.new(url: "http://localhost/mcp"), "project-1")
+    T3.thread(project, id, "run-1")
+  end
+
+  test "a supervised subscription reloads its cursor and keeps its name on restart", %{url: url} do
+    owner = self()
+    store = start_supervised!({Agent, fn -> %{} end})
+    name = __MODULE__.TrackedThread
+
+    subscription =
+      T3.Thread.subscription_spec(thread(),
+        name: name,
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn _ -> :ok end,
+        load_cursor: fn key -> Agent.get(store, &Map.get(&1, key)) end,
+        save_cursor: fn key, seq ->
+          Agent.update(store, &Map.put(&1, key, seq))
+          send(owner, {:saved, key, seq})
+          :ok
+        end,
+        health_check: {"probe", %{}},
+        health_interval: 25,
+        health_timeout: 2_000,
+        consumer_retry_interval: 10
+      )
+
+    reader = start_supervised!(subscription)
+    assert_receive {:saved, "thread-1", 6}
+    assert_receive {:reader_wire, _, %{"tag" => "probe"}}
+    Process.exit(reader, :kill)
+
+    assert_receive {:reader_wire, _,
+                    %{
+                      "tag" => "orchestration.subscribeThread",
+                      "payload" => %{"threadId" => "thread-1", "afterSequence" => 6}
+                    }}
+
+    assert T3.RPC.Reader.cursors(name) == %{"thread-1" => 6}
+    assert :ok = T3.unsubscribe(name)
+    assert :ok = T3.unsubscribe(name)
+  end
+
+  test "the thread API owns the stream and rejects unknown reader options" do
+    assert_raise ArgumentError, fn -> T3.subscribe(thread(), streams: []) end
+    assert_raise ArgumentError, fn -> T3.Thread.subscription_spec(thread(), max_retry: 2) end
+  end
+
+  test "repeated stream rejection stops a supervised reader with a sanitized reason", %{url: url} do
+    owner = self()
+
+    spec =
+      T3.Thread.subscription_spec(thread("deleted"),
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn event ->
+          send(owner, {:observed, event})
+          :ok
+        end,
+        min_backoff: 20,
+        max_backoff: 20,
+        jitter: 0
+      )
+
+    reader = start_supervised!(spec)
+    ref = Process.monitor(reader)
+
+    for _ <- 1..5 do
+      assert_receive {:reader_socket, _}
+      assert_receive {:observed, {:status, :disconnected}}
+    end
+
+    assert_receive {:reader_socket, _}
+    assert_receive {:observed, {:status, {:stopped, reason}}}
+    assert reason == %{stage: :stream, reason: :rpc}
+    assert_receive {:DOWN, ^ref, :process, ^reader, :normal}
+    refute_receive {:reader_socket, _}, 100
+  end
+
+  test "a supervised reader with retries disabled stops on the first failure", %{url: url} do
+    id = {__MODULE__, make_ref()}
+    event = [:t3, :rpc, :reader, :status]
+    :ok = :telemetry.attach(id, event, &T3.TelemetryTestHandler.handle/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    connect = fn -> {:error, %T3.Error{kind: :timeout, message: "secret"}} end
+    options = Keyword.merge(opts(url, self()), connect: connect, max_reconnects: 0)
+    start_supervised!({T3.RPC.Reader, options})
+
+    assert_receive {:reader_event, {:status, {:stopped, failure}}}
+    assert failure == %{stage: :credentials, reason: :timeout}
+    assert_receive {:telemetry_event, ^event, measurements, %{status: :stopped} = metadata}
+    assert metadata == Map.put(failure, :status, :stopped)
+    refute Map.has_key?(measurements, :delay_ms)
+    refute_receive {:reader_event, _}, 100
+  end
+
+  test "an acknowledged chunk restores the reconnect budget", %{url: url} do
+    {:ok, reader} =
+      T3.subscribe(thread(),
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn _ -> :ok end,
+        max_reconnects: 1,
+        min_backoff: 10,
+        max_backoff: 10
+      )
+
+    for _ <- 1..2 do
+      assert_receive {:reader_socket, socket}
+      assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+      send(socket, :disconnect)
+    end
+
+    assert_receive {:reader_socket, last}
+    assert_receive {:reader_wire, ^last, %{"_tag" => "Ack"}}
+    assert :ok = T3.unsubscribe(reader)
+  end
+
+  test "unsubscribe during backoff cancels the scheduled reconnect" do
+    owner = self()
+
+    {:ok, reader} =
+      T3.subscribe(thread(),
+        connect: fn ->
+          send(owner, :attempt)
+          {:error, :unavailable}
+        end,
+        on_event: fn event ->
+          send(owner, event)
+          :ok
+        end,
+        min_backoff: 100,
+        max_backoff: 100,
+        max_reconnects: :infinity
+      )
+
+    assert_receive :attempt
+    assert_receive {:status, :disconnected}
+    assert :ok = T3.unsubscribe(reader)
+    refute_receive :attempt, 150
+  end
+
+  test "a blocked connection provider cannot hang unsubscribe" do
+    owner = self()
+
+    {:ok, reader} =
+      T3.subscribe(thread(),
+        connect: fn ->
+          send(owner, :connecting)
+
+          receive do
+            :release -> {:error, :unavailable}
+          end
+        end,
+        on_event: fn _ -> :ok end
+      )
+
+    ref = Process.monitor(reader)
+    assert_receive :connecting
+    assert {:error, %T3.Error{kind: :timeout}} = T3.unsubscribe(reader, 25)
+    send(reader, :release)
+    assert_receive {:DOWN, ^ref, :process, ^reader, :normal}
+  end
+
+  test "a reader exiting during unsubscribe does not take the caller down", %{url: url} do
+    owner = self()
+
+    {:ok, reader} =
+      T3.subscribe(thread(),
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn
+          {:chunk, _, _} ->
+            send(owner, :consuming)
+
+            receive do
+              {:system, _, {:terminate, :normal}} -> exit(:shutdown)
+            end
+
+          _ ->
+            :ok
+        end
+      )
+
+    assert_receive :consuming
+    assert {:error, %T3.Error{kind: :closed}} = T3.unsubscribe(reader)
+    assert :ok = T3.unsubscribe(reader)
+  end
+
+  test "reconnect telemetry identifies the failing stage without disclosing provider data", %{
+    url: url
+  } do
+    id = {__MODULE__, make_ref()}
+    event = [:t3, :rpc, :reader, :status]
+    :ok = :telemetry.attach(id, event, &T3.TelemetryTestHandler.handle/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+    connect = fn -> {:error, %T3.Error{kind: :timeout, message: "secret", details: "secret"}} end
+    start_supervised!({T3.RPC.Reader, Keyword.put(opts(url, self()), :connect, connect)})
+    assert_receive {:telemetry_event, ^event, %{delay_ms: 20}, %{stage: :credentials} = metadata}
+    assert metadata == %{status: :reconnecting, stage: :credentials, reason: :timeout}
   end
 
   test "disconnect re-fetches credentials, catches up and re-subscribes", %{url: url} do

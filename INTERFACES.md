@@ -16,6 +16,11 @@ to inspect a connected external client's actual surface. MCP protocol 2025-06-18
 ConduitMCP manages transport and OAuth. A category helper and
 `T3.Tools.<wire_name>/2` exist for every entry.
 
+The [thread helpers](docs/THREADS.md) combine existing operations.
+`T3.start_thread/3`, `T3.await/2` and `T3.cancel/2` use `t3_thread_launch`,
+`t3_thread_wait` and `t3_thread_interrupt` respectively. `T3.subscribe/2`
+uses the separate `orchestration.subscribeThread` RPC stream.
+
 Permission and context checks remain on the server. Browser/device/UI rendering,
 worktree handoff and delegated-agent operations generally require agent context;
 adding a wrapper does not make an external OAuth client an agent session.
