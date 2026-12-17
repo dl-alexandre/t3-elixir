@@ -6,6 +6,20 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Thread ID subscription validation (0.5.1)
+
+On 2026-12-17, all six opt-in tests passed against an isolated T3 Code 0.1.16
+server on macOS with Elixir 1.20.5 and OTP 29.1.2. The SDK contract pin is
+unchanged from 0.5.0.
+
+A separate check subscribed to an idle thread using its ID and a read-only
+native RPC credential. Both the supervised and linked readers received the
+snapshot and synchronization marker. The supervised reader tracked a metadata
+change, recovered an update made during a forced disconnect and advanced its
+cursor after reconnecting. The thread had no run, and the readers used no
+MCP client. Local fixtures verified that waits and cancellations reject
+missing or blank run IDs before contacting T3.
+
 ## Thread lifecycle validation (0.5.0)
 
 On 2026-12-17, all six opt-in tests passed against an isolated T3 Code 0.1.16

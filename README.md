@@ -29,10 +29,10 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 Add the Hex dependency:
 
 ```elixir
-{:t3, "~> 0.5.0"}
+{:t3, "~> 0.5.1"}
 ```
 
-For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.0"}`.
+For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.1"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
@@ -61,7 +61,7 @@ resume tracking a run. For streaming, supply native RPC credentials and an event
 callback to `T3.subscribe/2`. The [thread guide](docs/THREADS.md) covers
 sign-in, structured output, timeouts and supervised subscriptions.
 
-In the development checkout, a board can [subscribe by thread ID](docs/THREADS.md#subscribe-by-thread-id)
+Starting in 0.5.1, a board can [subscribe by thread ID](docs/THREADS.md#subscribe-by-thread-id)
 with native RPC credentials alone. Pass the ID to `T3.Thread.subscription_spec/2`
 or `T3.subscribe/2` to follow the thread across runs.
 

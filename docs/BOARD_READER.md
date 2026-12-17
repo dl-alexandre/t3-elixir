@@ -77,7 +77,7 @@ The shell stream is the cheapest board-wide source and starts with an
 authoritative snapshot on every subscription. Project-only enrichment messages
 do not clear the cache.
 
-For an individual thread view, the development checkout lets you
+For an individual thread view, version 0.5.1 adds the option to
 [subscribe by thread ID](THREADS.md#subscribe-by-thread-id). The SDK manages
 the subscription, cursor, reconnects and synchronization marker. If you also
 need an explicit projection read before each subscription, configure a

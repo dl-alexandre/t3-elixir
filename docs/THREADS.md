@@ -122,8 +122,8 @@ build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
 ## Subscribe by thread ID
 
-In the development checkout, a board that knows a thread ID can subscribe
-without an MCP client, project or run ID. `T3.await/2` and `T3.cancel/2`
+Starting in 0.5.1, a board can subscribe with a thread ID and native RPC
+credentials alone. `T3.await/2` and `T3.cancel/2`
 still require a run handle with both IDs. Add this child to your supervisor
 after the [native RPC credential provider](BOARD_READER.md).
 
