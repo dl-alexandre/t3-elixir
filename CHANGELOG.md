@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0-rc.1 — 2026-12-17
+
+- Fold shell snapshots, enrichment, replay and live updates per environment
+  with `T3.Shell.new/0` and `T3.Shell.apply/2`. Track synchronization
+  separately from receipt of an authoritative snapshot.
+- Feed mirrors or `T3.Board.apply/3` with ordered changes from
+  `T3.Shell.apply_with_changes/2`. Existing board rows and calls remain
+  supported. Legacy archive moves can now use the location alone.
+- Interpret merged rows with `T3.Thread.Status`, `T3.Thread.Request`,
+  `T3.Thread.Lineage` and `T3.Thread.Model`. Unknown flags use `:unknown`.
+  See the [migration guide](docs/BOARD_READER.md#reduce-a-shell-catalog).
+
 ## 0.5.2 — 2026-12-17
 
 - Read a bounded thread projection by ID with `T3.Thread.projection/3`.

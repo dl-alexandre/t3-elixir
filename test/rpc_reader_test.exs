@@ -205,6 +205,63 @@ defmodule T3.RPC.ReaderTest do
     assert :ok = stop_supervised(T3.Shell)
   end
 
+  test "a catalog fed reader callbacks is current before the ACK and retains rows across replay",
+       %{url: url} do
+    cache = start_supervised!({Agent, &T3.Shell.new/0})
+
+    start_supervised!(
+      T3.Shell.subscription_spec(
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn event -> Agent.update(cache, &T3.Shell.apply(&1, event)) end,
+        resume: true,
+        min_backoff: 5
+      )
+    )
+
+    assert_receive {:reader_socket, first}
+    assert_receive {:reader_wire, ^first, %{"tag" => "orchestration.subscribeShell", "id" => id}}
+    assert_receive {:reader_wire, ^first, %{"_tag" => "Ack"}}
+    assert %{snapshot_received?: true, synchronized?: true} = Agent.get(cache, & &1)
+    # A payload without a cursor stays in the view but does not advance its checkpoint.
+    send(
+      first,
+      {:chunk, id,
+       [%{"kind" => "thread.updated", "thread" => %{"id" => "t", "status" => "running"}}]}
+    )
+
+    assert_receive {:reader_wire, ^first, %{"_tag" => "Ack"}}
+    send(first, :disconnect)
+
+    assert_receive {:reader_socket, second}
+    assert_receive {:reader_wire, ^second, %{"payload" => %{"afterSequence" => 12}, "id" => id}}
+    assert_receive {:reader_wire, ^second, %{"_tag" => "Ack"}}
+
+    assert %{snapshot_received?: false, synchronized?: false, sequence: 12} =
+             Agent.get(cache, & &1)
+
+    send(
+      second,
+      {:chunk, id,
+       [
+         %{
+           "kind" => "thread.updated",
+           "sequence" => 15,
+           "thread" => %{"id" => "t", "title" => "Caught up"}
+         },
+         %{"kind" => "synchronized"}
+       ]}
+    )
+
+    assert_receive {:reader_wire, ^second, %{"_tag" => "Ack"}}
+
+    assert %{
+             snapshot_received?: false,
+             synchronized?: true,
+             sequence: 15,
+             threads: %{"t" => %{"status" => "running", "title" => "Caught up"}}
+           } = Agent.get(cache, & &1)
+  end
+
   test "opt-in shell resume retains the catalog through enrichment and checkpoints only replay",
        %{url: url} do
     owner = self()

@@ -7,6 +7,8 @@ defmodule T3 do
 
   Use `T3.Shell.subscription_spec/1` for catalog discovery and
   `T3.Thread.projection/3` for read-only thread details over native RPC.
+  Fold shell callbacks with `T3.Shell.apply/2` and interpret the resulting
+  rows with `T3.Thread.Status`, `T3.Thread.Lineage` and `T3.Thread.Model`.
 
   Start MCP access with `T3.Client.new/1` and `connect/1`. See `T3.Tools` for
   every known MCP operation, `T3.HTTP` for environment APIs, `T3.RPC` for Effect

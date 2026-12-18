@@ -26,19 +26,39 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 
 ## Installation
 
-Add the Hex dependency:
+To test the 0.6.0 release candidate, pin the exact version. For the stable
+release, keep `{:t3, "~> 0.5.2"}`.
 
 ```elixir
-{:t3, "~> 0.5.2"}
+{:t3, "== 0.6.0-rc.1"}
 ```
 
-For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.2"}`.
+For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.6.0-rc.1"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
 Mint.WebSocket for WebSocket framing, Multipart for uploads, Exile for subprocess IO/lifecycle, and ExDoc
 for documentation. Exile builds native code and requires a C compiler and `make`.
 No JavaScript runtime or Python is required to use the SDK.
+
+## Reduce a shell catalog
+
+Keep one catalog per environment and fold each shell callback in order.
+Pass the resulting changes to a board cache or an application-owned index.
+
+```elixir
+{shell, changes} = T3.Shell.apply_with_changes(shell, event)
+rows = T3.Board.apply(rows, changes, host: host)
+
+for {id, thread} <- shell.threads do
+  {id, T3.Thread.Status.from_shell(thread)}
+end
+```
+
+Start with `T3.Shell.new()` and an empty board map. A completed run may still
+have background work holding completion. Match `:unknown` flags explicitly.
+See the [Fleet Board migration](docs/BOARD_READER.md#reduce-a-shell-catalog)
+for replay, incremental updates and model and lineage helpers.
 
 ## Launch and follow a run
 

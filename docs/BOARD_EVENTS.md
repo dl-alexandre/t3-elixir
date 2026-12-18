@@ -32,6 +32,12 @@ A title-only update preserves activity and run state. Archiving masks the run
 state until `archivedAt` is cleared. A fresh authoritative snapshot starts
 over for that host, including fields omitted from the new snapshot.
 
+Starting in 0.6.0-rc.1, pass the ordered changes from
+`T3.Shell.apply_with_changes/2` directly to `T3.Board.apply/3` when keeping
+both views. A reset replaces only the selected host's board rows. Skip the
+raw shell chunk on that path to avoid applying it twice. See the
+[catalog integration guide](BOARD_READER.md#reduce-a-shell-catalog).
+
 ## Live read-only probe
 
 On 2026-11-05, an installed local T3 Code 0.1.1 server returned the following

@@ -6,6 +6,22 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Catalog and lifecycle validation (0.6.0-rc.1)
+
+On 2026-12-17 the six live tests passed against an isolated T3 Code
+0.1.16 server on macOS with Elixir 1.20.5 and OTP 29.1.2. The contract
+pin remains unchanged. A read-only subscriber watched a disposable idle
+thread while a separate fixture connection created, renamed, archived and
+restored it. Replay delivered the offline rename without a replacement
+snapshot. A subsequent fresh snapshot agreed with the restored row.
+
+The 0.5.2 board reducer, the candidate's direct board path and its incremental
+change path produced identical rows on this stream and the synthetic replay
+fixture. Request and background-work edge cases have fixture coverage.
+Before stable release, compare catalog and lifecycle decisions against
+Fleet Board's existing path on matching inputs, including older servers,
+monitor wakes and user-only links after completion.
+
 ## Projection and shell validation (0.5.2)
 
 On 2026-12-17, an isolated T3 Code 0.1.16 instance on macOS passed the

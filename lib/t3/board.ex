@@ -21,10 +21,16 @@ defmodule T3.Board do
   are wire strings. Snippets collapse whitespace and default to 160 graphemes.
   """
   alias T3.Board.Thread
+  alias T3.Shell.Event
   @type key :: {term(), String.t()}
 
-  @doc "Fold a chunk, shell snapshot, or thread projection into a board cache."
-  @spec apply(%{optional(key()) => Thread.t()}, map() | [map()], keyword()) :: map()
+  @doc """
+  Fold a chunk, shell snapshot, thread projection or ordered list of
+  changes from `T3.Shell.apply_with_changes/2` into a board cache.
+  Apply either the raw shell items or their changes once per host.
+  """
+  @spec apply(%{optional(key()) => Thread.t()}, map() | [map()] | [T3.Shell.change()], keyword()) ::
+          map()
   def apply(rows, values, opts \\ []) when is_map(rows) do
     host = Keyword.fetch!(opts, :host)
     Enum.reduce(List.wrap(values), rows, &apply_item(&2, &1, host, opts))
@@ -36,6 +42,7 @@ defmodule T3.Board do
 
     Enum.flat_map(List.wrap(values), fn item ->
       item
+      |> decode()
       |> operations(opts, fn _id -> %Thread{} end)
       |> Enum.map(fn
         {:upsert, patch} -> {:upsert, struct(Thread, Map.put(patch, :host, host))}
@@ -45,8 +52,10 @@ defmodule T3.Board do
   end
 
   defp apply_item(rows, item, host, opts) do
+    item = decode(item)
+
     rows =
-      if authoritative_shell?(item),
+      if item == :reset or match?({:snapshot, _}, item),
         do: Map.reject(rows, fn {{row_host, _}, _} -> row_host == host end),
         else: rows
 
@@ -63,37 +72,26 @@ defmodule T3.Board do
     end)
   end
 
-  defp authoritative_shell?(%{"kind" => "snapshot", "snapshot" => _} = item),
-    do: not Map.has_key?(item, "resolvedRepositoryIdentityRoots")
+  defp decode(:reset), do: :reset
+  defp decode({:put, :thread, id, %{"id" => id} = row}), do: {:thread, row}
+  defp decode({:delete, :thread, _} = deletion), do: deletion
 
-  defp authoritative_shell?(%{"threads" => _}), do: true
-  defp authoritative_shell?(_), do: false
-
-  # Only shell deltas inherit fields. Snapshots start from a fresh row.
-  defp operations(
-         %{"kind" => "thread.updated", "thread" => %{"id" => id} = thread},
-         opts,
-         lookup
-       ),
-       do: shell_row(thread, opts, lookup.(id))
-
-  defp operations(%{"kind" => "thread.updated"}, _opts, _lookup), do: []
-  defp operations(item, opts, _lookup), do: operations(item, opts)
-
-  defp operations(%{"resolvedRepositoryIdentityRoots" => _, "snapshot" => _}, _opts), do: []
-
-  defp operations(%{"kind" => "snapshot", "snapshot" => snapshot}, opts),
-    do: operations(snapshot, opts)
-
-  defp operations(%{"threads" => threads} = snapshot, opts) do
-    Enum.flat_map(
-      threads ++ Map.get(snapshot, "archivedThreads", []),
-      &shell_row(&1, opts, %Thread{state: "idle"})
-    )
+  defp decode(item) do
+    case Event.decode(item) do
+      :other -> {:detail, item}
+      shell -> shell
+    end
   end
 
-  defp operations(%{"kind" => "thread.removed", "threadId" => id}, _opts),
-    do: [{:delete, id}]
+  defp operations({:snapshot, snapshot}, opts, _lookup),
+    do: Enum.flat_map(Event.threads(snapshot), &shell_row(&1, opts, %Thread{state: "idle"}))
+
+  defp operations({:thread, %{"id" => id} = thread}, opts, lookup),
+    do: shell_row(thread, opts, lookup.(id))
+
+  defp operations({:delete, :thread, id}, _, _), do: [{:delete, id}]
+  defp operations({:detail, item}, opts, _), do: operations(item, opts)
+  defp operations(_, _, _), do: []
 
   defp operations(%{"kind" => "snapshot", "projection" => projection}, opts),
     do: operations(projection, opts)
@@ -145,11 +143,7 @@ defmodule T3.Board do
         old = previous.__meta__
         run = shell_run(thread, previous)
 
-        archived =
-          case Map.fetch(thread, "archivedAt") do
-            {:ok, value} -> not is_nil(value)
-            :error -> previous.state == "archived"
-          end
+        archived = Event.archived(thread, previous.state == "archived")
 
         # Keep each timestamp so clearing one can reveal the next latest.
         changed = Map.take(thread, @shell_times)

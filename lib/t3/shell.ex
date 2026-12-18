@@ -1,12 +1,77 @@
 defmodule T3.Shell do
   @moduledoc """
-  Supervised reads of the active shell catalog for one T3 environment.
+  Supervised reads and a pure shell catalog for one T3 environment.
+
+  Keep one `new/0` value per environment. Pass shell events to `apply/2`
+  or use `apply_with_changes/2` for incremental caches. Interpret merged
+  rows with `T3.Thread.Status`, `T3.Thread.Request`, `T3.Thread.Lineage`
+  and `T3.Thread.Model`. See the [catalog example](docs/BOARD_READER.md#reduce-a-shell-catalog).
 
   Use the shell for discovery and `T3.Thread.subscription_spec/2` for details
   of individual threads. See the [board integration guide](docs/BOARD_READER.md).
   """
 
   alias T3.RPC.Reader
+
+  @derive {Inspect, except: [:threads, :projects]}
+  defstruct threads: %{},
+            projects: %{},
+            sequence: nil,
+            snapshot_received?: false,
+            synchronized?: false,
+            snapshot_required?: false
+
+  @type rows :: %{optional(String.t()) => map()}
+  @type t :: %__MODULE__{
+          threads: rows(),
+          projects: rows(),
+          sequence: T3.RPC.Cursor.t(),
+          snapshot_received?: boolean(),
+          synchronized?: boolean(),
+          snapshot_required?: boolean()
+        }
+  @type input :: map() | [map()] | Reader.subscription_event()
+  @type change ::
+          :reset
+          | {:put, :thread | :project, String.t(), map()}
+          | {:delete, :thread | :project, String.t()}
+
+  @doc "An empty catalog. Keep a separate value for each environment and subscription filter."
+  @spec new() :: t()
+  def new, do: %__MODULE__{}
+
+  @doc """
+  Fold an ordered shell item, chunk list or reader callback event into the catalog.
+
+  Pass connection status events too. They reset the current connection's
+  snapshot and synchronization flags while retaining the cached view. A marker
+  can arrive without a snapshot on resume. An authoritative snapshot starts
+  a new view. Project enrichment only updates repository identities.
+
+  Rows retain string keys and include the thread's `"location"` when known.
+  Sequenced deltas at or below `sequence` are ignored. Use the reader's
+  cursor hooks for persistence and save the corresponding catalog with them.
+  A `snapshot-required` response preserves rows but requires a fresh snapshot
+  before replay can continue. This pure function never performs I/O.
+  """
+  @spec apply(t(), input()) :: t()
+  def apply(%__MODULE__{} = shell, input) do
+    {shell, _} = T3.Shell.Reducer.fold(shell, input, nil)
+    shell
+  end
+
+  @doc """
+  Like `apply/2`, returning `{shell, changes}` for an incremental mirror.
+
+  Apply changes in order. A `:reset` clears both collections for this view,
+  followed by puts for the replacement rows. Puts carry the full merged row.
+  Flags and sequences can change even when no rows changed.
+  """
+  @spec apply_with_changes(t(), input()) :: {t(), [change()]}
+  def apply_with_changes(%__MODULE__{} = shell, input) do
+    {shell, changes} = T3.Shell.Reducer.fold(shell, input, [])
+    {shell, Enum.reverse(changes)}
+  end
 
   @typedoc "Shell reader options. Cursor hooks require explicit resume."
   @type subscription_option ::

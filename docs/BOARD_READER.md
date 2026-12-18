@@ -84,6 +84,116 @@ cannot replay the gap. Only enable `:load_cursor` and `:save_cursor` with
 resume and retain the corresponding catalog. Never restore a cursor into
 an empty cache. See [stream guarantees](STREAM_CONTRACT.md).
 
+## Reduce a shell catalog
+
+In 0.6.0-rc.1, a service can replace its shell event parser with a pure
+reducer. Keep a separate `T3.Shell.new()` per environment and subscription
+filter. Use `T3.Shell.apply(shell, event)` for a catalog alone. If you also
+maintain board rows or an ETS index, use `T3.Shell.apply_with_changes/2`.
+Forward both status and chunk callbacks from that shell reader, in order.
+
+### Fleet Board integration
+
+This example runs inside the application's existing cache process. Initialize
+each host's local state with `%{shell: T3.Shell.new(), rows: %{}}`.
+
+```elixir
+def consume_shell(state, host, event) do
+  {shell, changes} = T3.Shell.apply_with_changes(state.shell, event)
+  rows = T3.Board.apply(state.rows, changes, host: host)
+  {%{state | shell: shell, rows: rows}, changes}
+end
+
+def metadata(thread) do
+  status = T3.Thread.Status.from_shell(thread)
+
+  %{
+    project_id: thread["projectId"],
+    item_count: thread["itemCount"],
+    status: status,
+    request: status.request,
+    lineage: T3.Thread.Lineage.from_shell(thread),
+    model: T3.Thread.Model.from_shell(thread)
+  }
+end
+```
+
+Apply changes in the order returned. For an incremental mirror, `:reset`
+clears only this view's projects and threads, even if no puts follow it.
+A `{:put, :thread, id, row}` carries the merged row for `metadata(row)`.
+A `{:delete, :thread, id}` removes that entry. Projects use the same tuples
+with `:project`. Consume each chunk once, save state even on an empty change
+list, and return `:ok` to the reader only after accepting it. Keep per-thread
+detail streams separate. They can arrive ahead of or behind the shell.
+
+This replaces manual snapshot detection, shell upserts and removals, project
+identity resolution, and repeated parsing of request, lineage and provider
+fields. Keep host aggregation, fallback scheduling, row visibility, reader
+lifetimes and stale poll checks in Fleet Board. Compare both paths on the
+same ordered inputs before removing the old one. A running thread renamed
+during a disconnect should still be running after replay.
+
+### Readiness and replay
+
+- Connection status events clear `snapshot_received?` and `synchronized?`
+  but retain the cached projects, threads and sequence. Keep the default
+  `resume: false` when fallback ends only after a new snapshot.
+- An authoritative snapshot replaces the view and sets `snapshot_received?`.
+  It can legitimately contain zero threads. A shell covers the subscribed
+  active view. The archive requires its own read. Legacy archive rows supplied
+  in the same snapshot remain identifiable by `"location"`.
+- Enrichment only updates repository identities on matching project IDs and
+  workspace roots. It cannot create projects, replace threads or advance the
+  sequence. The server may send it before replay with a later sequence.
+- A `synchronized` marker sets `synchronized?` even on a resume with no new
+  snapshot. A marker alone cannot establish a complete inventory. Restore a
+  checkpoint only with its matching catalog. A `snapshot-required` item sets
+  `snapshot_required?` and freezes deltas until a fresh snapshot arrives.
+- Deltas at or below the consumed sequence are ignored. Gaps are allowed.
+  Unsequenced deltas apply in arrival order. Sparse updates preserve omitted
+  top-level fields and replace supplied nested values as units. A change of
+  run invalidates the prior request and progress wake. A project update can
+  temporarily lack a resolved identity. The cached identity survives on the
+  same root until enrichment explicitly clears or replaces it.
+
+Shell rows contain unredacted server data, including titles, paths and possibly
+background commands. The catalog's Inspect output omits both maps. Avoid logging
+raw rows or change records. Store only what the application needs.
+
+### Interpret a merged row
+
+Use the merged string-keyed row from `shell.threads[id]`, rather than a sparse
+delta or a bounded thread projection. A board row remains a small display
+summary and lacks the evidence needed for these helpers.
+
+| Helper | Facts |
+|---|---|
+| `T3.Thread.Status.from_shell/1` | Latest and activity run states, archive, settlement, pending work count, completion hold, and request summary |
+| `T3.Thread.Request.from_shell/1` | Pending request ID, kind, creation time, blocking and user-only flags |
+| `T3.Thread.Lineage.from_shell/1` | Root and parent IDs, fork or subagent relationship, side chat and workflow step flags |
+| `T3.Thread.Model.from_shell/1` | Provider instance, model and effort from canonical or legacy options |
+
+Match `true`, `false` and `:unknown` explicitly. **Elixir treats `:unknown` as
+truthy.** A missing request summary differs from an explicit null. A count
+alone cannot tell you whether a question blocks the run. A user-only link can
+stay pending after completion until a later user-authored message. An ordinary
+leftover request on a terminal thread without live activity is suppressed.
+The shell cannot always distinguish a link card from a secret card.
+
+A completed latest run can coexist with live activity or pending work.
+Subagents, background tasks and explicitly awaited work hold completion.
+An ordinary monitor also holds a progress wake. A pull request watch needs
+the awaited flag. Settlement is independent. Explicit `settled` and `active`
+overrides win. For older rows with timestamps alone the SDK treats a later
+`unsettledAt` as reopening the thread. This timestamp fallback is a
+compatibility convention. It does not establish that delegated work ended.
+
+The [pinned shell contract](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/contracts/src/orchestrationV2.ts),
+[project reducer](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/client-runtime/src/state/shellReducer.ts),
+[request projection](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/apps/server/src/orchestration-v2/ProjectionStore.ts)
+and [background work rules](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/shared/src/orchestrationV2PendingBackgroundWork.ts)
+describe the upstream inputs.
+
 ## Migrate Fleet Board
 
 In 0.5.2, replace the low-level shell reader child and its hand-built
