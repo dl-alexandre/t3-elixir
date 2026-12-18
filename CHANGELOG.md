@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.1 — Unreleased
+## 0.6.1 — 2026-12-17
 
 - A positive request count after an earlier clear now reports pending work.
   The request ID and blocking flags remain unknown until a summary arrives.
