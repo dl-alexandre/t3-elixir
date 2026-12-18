@@ -442,7 +442,8 @@ defmodule T3.Board do
   def turn_time(value, _),
     do: latest(Enum.map(~w(requestedAt workStartedAt startedAt completedAt), &value[&1]))
 
-  defp run_meta(run),
+  @doc false
+  def run_meta(run),
     do: %{
       id: run["id"],
       ordinal: run["ordinal"],

@@ -333,7 +333,8 @@ or loss. Forward disconnect and stopped events, and start the next
 connection with `{:begin, next_generation}`.
 
 `ready?/1` requires connection, a valid baseline, synchronization and
-no pending work. A marker after resumable replay can satisfy this without
+no pending work. Each replacement snapshot resets local sequence progress
+and needs a new synchronization marker. A marker after resumable replay can satisfy this without
 a fresh snapshot. Check `snapshot_received?` separately if your fallback
 requires fresh inventory. Project enrichment alone cannot rebuild it.
 The reducer never sends an ACK or changes Reader cursor persistence.

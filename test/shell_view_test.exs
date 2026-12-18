@@ -87,6 +87,23 @@ defmodule T3.ShellViewTest do
     end)
   end
 
+  test "compact keys and changes cannot keep the discarded source frame alive" do
+    id = binary_part(:binary.copy("a", 1_000_000), 100, 128)
+    message = %{"kind" => "thread.updated", "thread" => %{"id" => id}}
+    converted = Shell.new() |> Shell.apply(message) |> Shell.compact(:board, [])
+
+    {small, [{:put, :thread, put, _}]} =
+      Shell.apply_with_changes(Shell.new(), message, compact: :board)
+
+    removal = %{"kind" => "thread.removed", "threadId" => id}
+    {_, [{:delete, :thread, removed}]} = Shell.apply_with_changes(small, removal, compact: :board)
+
+    for key <- [put, removed] ++ Map.keys(small.threads) ++ Map.keys(converted.threads) do
+      assert key == id
+      assert :binary.referenced_byte_size(key) == byte_size(id)
+    end
+  end
+
   test "omitted fields suppress identical puts while cursor and retained extras still advance" do
     payload =
       patch(%{

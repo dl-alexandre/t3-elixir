@@ -233,7 +233,8 @@ callback. Reader timing events cover setup and initial synchronization.
 The 0.6.4 board preparation and reconciliation helpers, shell views,
 `T3.RPC.Subscription`, request observations and error summaries are
 local operations. `T3.Thread.History.open/3` calls the HTTP bounded
-snapshot route. `next/2` uses the HTTP history route for older pages.
+snapshot route. `next/2` and `work/3` use the HTTP history route for older
+pages and deferred work groups respectively.
 The peer-link history method requires its own context. Neither native
 history nor a bounded projection proves a complete pending roster.
 

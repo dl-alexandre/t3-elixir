@@ -33,7 +33,7 @@ defmodule T3.Live.NativeThreadTest do
     if token = System.get_env("T3_LIVE_ENVIRONMENT_TOKEN") do
       http = T3.HTTP.new(base_url: opts[:base_url], token: token)
 
-      for view <- [:activity, :work, :conversation] do
+      for view <- [:activity, :conversation] do
         assert {:ok, window} = T3.Thread.History.open(http, thread, view: view)
         assert window.projection["thread"]["id"] == thread
         assert window.coverage == :view_exhausted

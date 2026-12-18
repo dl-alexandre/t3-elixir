@@ -130,8 +130,17 @@ defmodule T3.RPC.Subscription do
     do: {require_snapshot(%{s | poll: nil, pending: 0}), [:reconcile]}
 
   defp transition(s, {:admitted, values}) do
-    signals = for {_, signal} <- Stream.signals(values), do: signal
-    ticket = {s.generation, s.admitted + 1, signals, Cursor.sequence(values)}
+    indexed = Stream.signals(values)
+    # An authoritative replacement also replaces the cursor. Discard any
+    # higher sequence seen before that snapshot, even within the same chunk.
+    start =
+      Enum.reduce(indexed, 0, fn {i, signal}, acc ->
+        if snapshot?(s.stream, signal), do: i, else: acc
+      end)
+
+    signals = for {_, signal} <- indexed, do: signal
+    seq = values |> List.wrap() |> Enum.drop(start) |> Cursor.sequence()
+    ticket = {s.generation, s.admitted + 1, signals, seq}
     {%{s | pending: s.pending + 1, admitted: s.admitted + 1, poll: nil}, [{:apply, ticket}]}
   end
 
@@ -189,9 +198,22 @@ defmodule T3.RPC.Subscription do
   defp signal(:snapshot_required, s), do: require_snapshot(s)
   defp signal(:synchronized, %{snapshot_required?: false} = s), do: %{s | synchronized?: true}
 
-  defp signal(signal, %{stream: stream} = s)
-       when {stream, signal} in [{:thread, :thread_snapshot}, {:shell, :shell_snapshot}],
-       do: %{s | baseline?: true, snapshot_received?: true, snapshot_required?: false}
+  defp signal(signal, s) do
+    if snapshot?(s.stream, signal) do
+      %{
+        s
+        | baseline?: true,
+          snapshot_received?: true,
+          snapshot_required?: false,
+          synchronized?: false,
+          applied_sequence: nil
+      }
+    else
+      s
+    end
+  end
 
-  defp signal(_, s), do: s
+  defp snapshot?(:thread, :thread_snapshot), do: true
+  defp snapshot?(:shell, :shell_snapshot), do: true
+  defp snapshot?(_, _), do: false
 end

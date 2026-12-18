@@ -75,7 +75,12 @@ defmodule T3.Shell do
   @spec compact(t(), view(), [view_option()]) :: t()
   def compact(%__MODULE__{} = shell, view, opts) do
     fields = T3.Shell.View.fields(view, opts, @board_fields)
-    threads = Map.new(shell.threads, fn {key, row} -> {key, T3.Shell.View.trim(row, fields)} end)
+
+    threads =
+      Map.new(shell.threads, fn {key, row} ->
+        {T3.Board.Prepared.detach(key), T3.Shell.View.trim(row, fields)}
+      end)
+
     %{shell | threads: threads}
   end
 

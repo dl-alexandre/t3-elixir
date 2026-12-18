@@ -15,7 +15,8 @@
   `T3.RPC.Subscription` reducer. Existing Reader callbacks are unchanged.
 - Classify command outcomes and produce bounded diagnostic fields with
   `T3.Error.outcome/1`, `tags/1` and `safe_summary/1`.
-- Read one history window at a time with `T3.Thread.History`. Inspect
+- Read one history window at a time with `T3.Thread.History`. Expand a
+  deferred group through its anchor with `History.work/3`. Inspect
   pending requests observed in a projection with
   `T3.Thread.Request.from_projection/1`. Coverage remains explicit.
 

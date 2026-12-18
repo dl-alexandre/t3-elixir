@@ -233,7 +233,7 @@ build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
 Use an authenticated environment HTTP client with orchestration read
 access. The first call returns a bounded projection. The view filter
-applies to subsequent pages. Choose `:conversation`, `:activity` or `:work`.
+applies to subsequent pages. Choose `:conversation` or `:activity`.
 
 ```elixir
 alias T3.Thread.History
@@ -254,6 +254,26 @@ bytes per request. The default traversal allows 100 additional pages.
 Repeated cursors and inconsistent pagination fields return errors.
 The server can change between pages. Check `snapshot_sequence` and
 `sequence_changed?` before combining them.
+
+For a large activity history, pass `defer_work: true` to `open/3` to let
+T3 fold work into groups. If a row in `window.projection["visibleTurnItems"]`
+or `page.items` has an `item.deferredWork.cursor`, pass its `sourceItemId`
+and the window containing it to `work/3`.
+
+```elixir
+{:ok, window} = History.open(http, thread_id, view: :activity, defer_work: true)
+
+for %{"sourceItemId" => source_item_id, "item" => %{"deferredWork" => %{}}} <-
+      window.projection["visibleTurnItems"] do
+  History.work(http, window, source_item_id)
+end
+```
+
+Each call reads a separate `:work` view using the group's cursor and anchor.
+Continue each returned work page or the original window with `next/2`.
+An ordinary history cursor cannot identify a work group. Each branch
+inherits the remaining page budget. Limit total reads across branches
+in your application.
 
 `:partial` means older pages remain. `:view_exhausted` means no older
 page is advertised. Missing coverage information stays `:unknown`.

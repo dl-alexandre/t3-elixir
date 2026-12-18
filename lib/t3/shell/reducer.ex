@@ -156,7 +156,7 @@ defmodule T3.Shell.Reducer do
   defp put(acc, kind, %{"id" => id, "deletedAt" => at}) when not is_nil(at),
     do: delete(acc, kind, id)
 
-  defp put({shell, changes} = acc, kind, %{"id" => id} = row) do
+  defp put({shell, changes} = acc, kind, %{"id" => _} = row) do
     key = collection(kind)
     rows = Map.fetch!(shell, key)
 
@@ -165,6 +165,9 @@ defmodule T3.Shell.Reducer do
         {:thread, {_, fields}} -> T3.Shell.View.trim(row, fields)
         _ -> row
       end
+
+    # Use the detached ID from the trimmed row for both the map and the change.
+    id = row["id"]
 
     if rows[id] === row do
       acc
@@ -185,6 +188,10 @@ defmodule T3.Shell.Reducer do
   end
 
   defp record(nil, _), do: nil
+
+  defp record({changes, fields}, {:delete, :thread, id}),
+    do: {[{:delete, :thread, T3.Board.Prepared.detach(id)} | changes], fields}
+
   defp record({changes, fields}, change), do: {[change | changes], fields}
   defp record(changes, change), do: [change | changes]
 end

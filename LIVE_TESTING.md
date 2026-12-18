@@ -61,8 +61,9 @@ before launching a thread without an initial message. It checks duplicate
 launch, settlement and deferred dispatch, stale-run rejection, read-only
 authorization, snapshot delivery, synchronization and prepared board
 reduction. With `T3_LIVE_ENVIRONMENT_TOKEN` set for this same server, it
-also opens each history view on the new thread and checks exhaustion.
-Cursor traversal and inconsistent page responses use HTTP test fixtures.
+also opens the conversation and activity views on the new thread and
+checks exhaustion. Cursor traversal, deferred-work anchors and inconsistent
+page responses use HTTP test fixtures.
 It requests no provider turn. Stop the server and discard its data
 directory and project after the run.
 

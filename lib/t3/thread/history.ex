@@ -31,12 +31,17 @@ defmodule T3.Thread.History do
     :origin,
     :through_entry_id,
     :remaining,
+    defer_work: false,
     sequence_changed?: false,
     seen: MapSet.new()
   ]
 
   @type view :: :conversation | :activity | :work
-  @type option :: {:view, view()} | {:through_entry_id, String.t()} | {:max_pages, pos_integer()}
+  @type option ::
+          {:view, :conversation | :activity}
+          | {:through_entry_id, String.t()}
+          | {:max_pages, pos_integer()}
+          | {:defer_work, boolean()}
   @type t :: %__MODULE__{
           kind: :snapshot | :page,
           thread_id: String.t(),
@@ -53,24 +58,35 @@ defmodule T3.Thread.History do
           pending: map() | nil,
           origin: String.t(),
           through_entry_id: String.t() | nil,
+          defer_work: boolean(),
           remaining: non_neg_integer(),
           seen: MapSet.t()
         }
 
   @doc """
   Open a history window for a thread on an environment HTTP client. Select
-  `:conversation` (default), `:activity` or `:work` for subsequent pages.
+  `:conversation` (default) or `:activity` for subsequent pages.
+  Set `:defer_work` to true to allow large groups of work to be folded
+  into anchors. Use `work/3` to read one of those groups.
   `:max_pages` limits additional reads to 100 by default. A confirmed
   HTTP 501 returns an error with code `:unavailable`.
   """
   @spec open(HTTP.t(), String.t(), [option()]) :: {:ok, t()} | {:error, Error.t()}
   def open(%HTTP{} = http, id, opts \\ []) do
-    opts = Keyword.validate!(opts, view: :conversation, max_pages: 100, through_entry_id: nil)
+    opts =
+      Keyword.validate!(opts,
+        view: :conversation,
+        max_pages: 100,
+        through_entry_id: nil,
+        defer_work: false
+      )
+
     view = opts[:view]
     max = opts[:max_pages]
     through = opts[:through_entry_id]
 
-    unless valid?(id) and view in [:conversation, :activity, :work] and is_integer(max) and
+    unless valid?(id) and view in [:conversation, :activity] and is_integer(max) and
+             is_boolean(opts[:defer_work]) and
              max > 0 and
              (is_nil(through) or valid?(through)),
            do: raise(ArgumentError, "invalid thread history arguments")
@@ -80,10 +96,13 @@ defmodule T3.Thread.History do
       thread_id: id,
       view: view,
       through_entry_id: through,
+      defer_work: opts[:defer_work],
       remaining: max
     }
 
-    with {:ok, body} <- response(Orchestration.thread_bounded_snapshot(http, id)) do
+    query = with_deferral(%{}, state)
+
+    with {:ok, body} <- response(Orchestration.thread_bounded_snapshot(http, id, query: query)) do
       case body do
         %{"projection" => %{"thread" => %{"id" => ^id}} = projection} ->
           snapshot = %{
@@ -98,6 +117,39 @@ defmodule T3.Thread.History do
         _ ->
           invalid()
       end
+    end
+  end
+
+  @doc """
+  Read the first page of deferred work anchored at a row's `sourceItemId`
+  in a snapshot or history page. This starts a separate traversal with
+  the remaining page budget. Continue it with `next/2`. Keep the original
+  page to continue reading older history.
+  """
+  @spec work(HTTP.t(), t(), String.t()) :: {:ok, t()} | {:error, Error.t()}
+  def work(%HTTP{} = http, %__MODULE__{} = page, source_item_id) do
+    rows = if page.projection, do: page.projection["visibleTurnItems"], else: page.items
+
+    with true <- page.defer_work and page.cursor_scope == scope(page, page.cursor),
+         true <- valid?(source_item_id) and is_list(rows),
+         [%{"item" => %{"deferredWork" => %{"cursor" => cursor}}}] <-
+           Enum.filter(rows, &match?(%{"sourceItemId" => ^source_item_id}, &1)),
+         true <- valid?(cursor) do
+      cursor = :binary.copy(cursor)
+
+      work = %{
+        page
+        | view: :work,
+          defer_work: false,
+          through_entry_id: :binary.copy(source_item_id),
+          cursor: cursor,
+          has_more: true,
+          seen: MapSet.new([cursor])
+      }
+
+      next(http, %{work | cursor_scope: scope(work, cursor)})
+    else
+      _ -> failure(:configuration, :invalid_cursor)
     end
   end
 
@@ -129,7 +181,7 @@ defmodule T3.Thread.History do
   end
 
   defp fetch(http, page) do
-    query = %{"cursor" => page.cursor, "view" => Atom.to_string(page.view)}
+    query = with_deferral(%{"cursor" => page.cursor, "view" => Atom.to_string(page.view)}, page)
 
     query =
       if page.through_entry_id,
@@ -159,6 +211,9 @@ defmodule T3.Thread.History do
     end
   end
 
+  defp with_deferral(query, %{defer_work: true}), do: Map.put(query, "deferWork", "1")
+  defp with_deferral(query, _), do: query
+
   defp finish(page, body, key) do
     seq = body["snapshotSequence"]
     cursor = body[key]
@@ -170,7 +225,14 @@ defmodule T3.Thread.History do
         invalid()
 
       more == :unknown and not Map.has_key?(body, key) and page.kind == :snapshot ->
-        {:ok, %{page | snapshot_sequence: seq, coverage: :unknown, has_more: :unknown}}
+        {:ok,
+         %{
+           page
+           | snapshot_sequence: seq,
+             coverage: :unknown,
+             has_more: :unknown,
+             cursor_scope: scope(page, nil)
+         }}
 
       not is_boolean(more) or not Map.has_key?(body, key) ->
         invalid()
@@ -189,7 +251,7 @@ defmodule T3.Thread.History do
          %{
            page
            | cursor: cursor,
-             cursor_scope: if(more, do: scope(page, cursor)),
+             cursor_scope: scope(page, cursor),
              seen: seen,
              has_more: more,
              snapshot_sequence: seq,
@@ -200,7 +262,7 @@ defmodule T3.Thread.History do
   end
 
   defp scope(page, cursor),
-    do: {page.origin, page.thread_id, page.view, page.through_entry_id, cursor}
+    do: {page.origin, page.thread_id, page.view, page.through_entry_id, page.defer_work, cursor}
 
   defp response({:ok, %Response{body: body}}) when is_map(body), do: {:ok, body}
   defp response({:ok, _}), do: invalid()

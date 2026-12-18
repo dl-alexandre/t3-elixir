@@ -71,6 +71,59 @@ defmodule T3.HistoryTest do
     refute_received {:request, _, _, _}
   end
 
+  test "work traversals use an anchor and its own cursor, never the history cursor" do
+    anchor = %{
+      "sourceItemId" => "row",
+      "item" => %{"deferredWork" => %{"cursor" => "group", "itemCount" => 201}}
+    }
+
+    snapshot = put_in(@initial, ["projection", "visibleTurnItems"], [anchor])
+
+    http =
+      server([
+        {200, snapshot},
+        {200, @page},
+        {200, @last},
+        {200, %{@last | "items" => [anchor]}},
+        {200, @last}
+      ])
+
+    assert_raise ArgumentError, fn -> History.open(http, "t", view: :work) end
+    assert {:ok, h} = History.open(http, "t", view: :activity, defer_work: true, max_pages: 2)
+    assert_receive {:request, _, %{"deferWork" => "1"}, _}
+    assert {:error, %Error{code: :invalid_cursor}} = History.work(http, h, "missing")
+
+    assert {:error, %Error{code: :invalid_cursor}} =
+             History.work(http, %{h | thread_id: "other"}, "row")
+
+    refute_received {:request, _, _, _}
+
+    assert {:ok, work} = History.work(http, h, "row")
+
+    assert_receive {:request, _,
+                    %{"cursor" => "group", "view" => "work", "throughEntryId" => "row"} = query,
+                    _}
+
+    refute Map.has_key?(query, "deferWork")
+    assert work.view == :work and work.remaining == 1
+    assert {:ok, final} = History.next(http, work)
+
+    assert_receive {:request, _,
+                    %{"cursor" => "older", "view" => "work", "throughEntryId" => "row"}, _}
+
+    assert :done = History.next(http, final)
+
+    assert {:ok, page} = History.next(http, h)
+
+    assert_receive {:request, _,
+                    %{"view" => "activity", "cursor" => "opaque /&", "deferWork" => "1"}, _}
+
+    assert :done = History.next(http, page)
+    assert {:ok, part} = History.work(http, page, "row")
+    assert part.remaining == 0
+    assert_receive {:request, _, %{"cursor" => "group", "throughEntryId" => "row"}, _}
+  end
+
   test "invalid windows, unknown coverage and cursor cycles never silently mean done" do
     http =
       server([
@@ -88,7 +141,7 @@ defmodule T3.HistoryTest do
     assert h.coverage == :unknown
     assert {:error, %Error{code: :invalid_cursor}} = History.next(http, h)
     assert {:error, %Error{code: :invalid_cursor}} = History.open(http, "t")
-    {:ok, h} = History.open(http, "t", view: :work)
+    {:ok, h} = History.open(http, "t", view: :activity)
     {:ok, p} = History.next(http, h)
     assert {:error, %Error{code: :invalid_cursor}} = History.next(http, p)
     assert {:error, %Error{code: :invalid_history}} = History.next(http, p)

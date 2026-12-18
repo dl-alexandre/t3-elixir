@@ -8,9 +8,9 @@ credentials, T3 tokens or live-environment configuration.
 
 ## Board reconciliation and bounded inputs (0.6.4)
 
-All 249 tests passed locally on macOS with Elixir 1.20.5 and OTP 29.1.2,
+All 253 tests passed locally on macOS with Elixir 1.20.5 and OTP 29.1.2,
 including seven live tests against a disposable T3 Code 0.1.16 server.
-The 242 offline tests also passed on Elixir 1.18.4 with OTP 27 and
+The 246 offline tests also passed on Elixir 1.18.4 with OTP 27 and
 Elixir 1.19.4 with OTP 28.
 
 Separate randomized checks found no mismatches in 60,000 comparisons
@@ -25,10 +25,12 @@ of 11 runs was 2 µs for the incremental update and about 24 ms for the
 full conversion. This comparison excludes initial snapshot loading.
 Replacement snapshots still process the whole inventory.
 
-The isolated server returned an exhausted initial history window for all
-three views in the live check. HTTP fixtures cover older pages, cursor
-cycles, scope changes and sequence drift. Verify the first page boundary
-on a populated environment before relying on gap-free history traversal.
+In a separate disposable server probe with a stubbed provider, 16 synthetic
+messages spanned the initial window and an older page. Conversation and
+activity returned every message ID once in order, both with and without
+work deferral. The work view needs a deferred item's cursor and source ID.
+HTTP fixtures cover that traversal, cursor cycles, scope changes and
+sequence drift. Traversal cannot establish a complete frozen transcript.
 
 ## Board buffering and native commands (0.6.3)
 

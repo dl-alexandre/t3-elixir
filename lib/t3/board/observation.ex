@@ -223,10 +223,18 @@ defmodule T3.Board.Observation do
     if item.run != %{} and selected?(obs, patch, :run) do
       times = stamps(item.run, item.sequence)
 
-      if is_binary(item.run["id"]) and item.run["id"] == obs.run["id"] do
+      if is_binary(item.run["id"]) and item.run["id"] != "" and item.run["id"] == obs.run["id"] do
+        # A sparse update omits ordering evidence that the next run needs.
+        # Keep the observation's private reducer cache aligned with its merged facts.
+        run = Map.merge(obs.run, item.run)
+        row = obs.row
+        row = put_in(row.__meta__.run, Board.run_meta(run))
+        row = if row.state == "archived", do: row, else: %{row | state: run["status"]}
+
         %{
           obs
-          | run: Map.merge(obs.run, item.run),
+          | run: run,
+            row: row,
             run_sequences: Map.merge(obs.run_sequences, times)
         }
       else

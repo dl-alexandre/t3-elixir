@@ -34,6 +34,29 @@ defmodule T3.SubscriptionTest do
     assert Sub.ready?(s)
   end
 
+  test "replacement snapshots reset earlier progress and need a subsequent marker" do
+    for {stream, snapshot} <- [
+          shell: @snapshot,
+          thread: %{
+            "kind" => "snapshot",
+            "projection" => %{"thread" => %{"id" => "t"}},
+            "snapshotSequence" => 10
+          }
+        ] do
+      {s, []} = step(Sub.new(stream: stream, baseline: true), {:status, :connected})
+      {s, []} = apply_chunk(s, [%{"sequence" => 80}, @marker])
+      assert Sub.ready?(s) and s.applied_sequence == 80
+      {s, []} = apply_chunk(s, [@marker, snapshot])
+      refute Sub.ready?(s)
+      assert s.applied_sequence == 10
+
+      {s, []} =
+        apply_chunk(s, [%{"sequence" => 90}, @required, snapshot, %{"sequence" => 12}, @marker])
+
+      assert Sub.ready?(s) and s.applied_sequence == 12
+    end
+  end
+
   test "invalidate every poll result at supersession, admission, removal, reconnect and stop" do
     s = Sub.new(stream: :thread)
     {s, [{:poll, first}]} = step(s, :poll)

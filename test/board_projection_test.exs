@@ -153,6 +153,26 @@ defmodule T3.BoardProjectionTest do
     assert join(@shell, [base, end_run]).row.state == "completed"
   end
 
+  test "sparse status changes retain the run ordering needed by the next event" do
+    for opts <- [@opts, [host: :local, run_selection: :latest]] do
+      events = [
+        detail(Map.put(@old, "status", "running")),
+        event("run.updated", %{"id" => "r1", "status" => "completed"}),
+        event("run.updated", %{"id" => "r1", "completedAt" => @b})
+      ]
+
+      prior = project({:detail, events}, opts)
+      assert prior.row.state == "completed"
+      later = event("run.created", @run)
+      {:ok, prepared} = Board.prepare(later, opts)
+      next = project({:detail, prepared}, Keyword.put(opts, :previous, prior))
+      assert next == project({:detail, events ++ [later]}, opts)
+      assert next.run["id"] == "r2"
+      assert next.row.state == "running"
+      refute Map.has_key?(next.run, "completedAt")
+    end
+  end
+
   test "a prepared batch can be applied to an observation without retaining the original projection" do
     initial = project({:detail, detail(@run, [@msg])})
 
