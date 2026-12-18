@@ -19,27 +19,23 @@ defmodule T3.Board.Prepared do
     host = Keyword.fetch!(opts, :host)
     policy = Policy.new(opts)
     limit = limit!(opts)
-    # One version byte, LIST_EXT, count and NIL_EXT. Discount each element's
-    # standalone version byte. The empty list has its own two-byte encoding.
-    Enum.reduce_while(List.wrap(values), {[], 7}, fn item, {items, bytes} ->
-      case build(item, host, policy) do
-        {:ok, prepared} ->
-          total = bytes + :erlang.external_size(prepared) - 1
+    prepare_items(List.wrap(values), host, policy, limit, [])
+  end
 
-          if total <= limit,
-            do: {:cont, {[detach(prepared) | items], total}},
-            else: {:halt, {:error, :too_large}}
+  # Match Buffer.put/2, which charges every retained item independently.
+  defp prepare_items([], _, _, _, items), do: {:ok, Enum.reverse(items)}
 
-        error ->
-          {:halt, error}
-      end
-    end)
-    |> case do
-      {:error, _} = error -> error
-      {[], _} when limit < 2 -> {:error, :too_large}
-      {items, _} -> {:ok, Enum.reverse(items)}
+  defp prepare_items([item | rest], host, policy, remaining, items) do
+    with {:ok, prepared} <- build(item, host, policy) do
+      bytes = :erlang.external_size(prepared)
+
+      if bytes > remaining,
+        do: {:error, :too_large},
+        else: prepare_items(rest, host, policy, remaining - bytes, [detach(prepared) | items])
     end
   end
+
+  defp prepare_items(_, _, _, _, _), do: {:error, :invalid_input}
 
   @doc false
   def limit!(opts) do
@@ -152,11 +148,11 @@ defmodule T3.Board.Prepared do
   defp identify(_), do: {:error, :unsupported_input}
 
   defp validate_records(:snapshot, id, body) do
-    Enum.reduce_while(~w(runs messages providerTurns), :ok, fn key, :ok ->
-      records = Map.get(body, key, [])
+    Enum.reduce_while(~w(thread runs messages providerTurns), :ok, fn key, :ok ->
+      records = if key == "thread", do: [body[key]], else: Map.get(body, key, [])
 
       cond do
-        not is_list(records) or not Enum.all?(records, &is_map/1) ->
+        not is_list(records) or not Enum.all?(records, &(validate_record(key, &1) == :ok)) ->
           {:halt, {:error, :invalid_input}}
 
         Enum.any?(records, &(Map.get(&1, "threadId", id) != id)) ->
@@ -168,7 +164,39 @@ defmodule T3.Board.Prepared do
     end)
   end
 
+  defp validate_records(:event, _, %{"type" => type, "payload" => payload}) do
+    case type do
+      "thread." <> _ when is_map(payload) -> validate_record("thread", payload)
+      "message.updated" -> validate_record("messages", payload)
+      run when run in ["run.created", "run.updated"] -> validate_record("runs", payload)
+      "provider-turn.updated" -> validate_record("providerTurns", payload)
+      _ -> :ok
+    end
+  end
+
   defp validate_records(_, _, _), do: :ok
+
+  defp validate_record(key, row) do
+    valid =
+      case key do
+        "thread" -> strings?(row, ~w(id title archivedAt deletedAt))
+        "messages" -> strings?(row, @message)
+        "runs" -> strings?(row, @times -- ["ordinal"]) and ordinal?(row["ordinal"])
+        "providerTurns" -> strings?(row, ~w(requestedAt workStartedAt startedAt completedAt))
+      end
+
+    if valid, do: :ok, else: {:error, :invalid_input}
+  end
+
+  @doc false
+  def strings?(row, keys) when is_map(row) do
+    Enum.all?(keys, fn k -> is_nil(row[k]) or (is_binary(row[k]) and String.valid?(row[k])) end)
+  end
+
+  def strings?(_, _), do: false
+
+  @doc false
+  def ordinal?(n), do: is_nil(n) or (is_integer(n) and n >= 0)
 
   defp ordinary(item, body) do
     marked =

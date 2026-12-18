@@ -88,10 +88,17 @@ opts = [host: host, message_roles: ["assistant"], snippet_length: 2_000]
 Rebuild the shell observation from the merged shell row when it changes.
 Keep the two sources as the next inputs. The combined row is a display
 view. Its `last_turn_at` belongs to the selected run. The broader policy
-activity times remain in `evidence.activity`. Host, thread and policy
-must agree. A deleted observation produces a nil row. Remove a thread
-from the current view when the shell removes it. Drop old detail and
-outstanding reads when starting a new membership.
+activity times remain in `evidence.activity.shell` and `evidence.activity.detail`.
+Sorting on the combined time may reorder threads if a separate activity
+run or provider turn is newer. Host, thread and policy must agree.
+
+When projecting a raw `thread.removed` item, the combined row is nil,
+`evidence.removed?` is true and `evidence.location` identifies the list
+the thread left (`"active"`, `"archive"` or nil when absent). Archiving
+can remove a thread from the active list. Only `deletedAt` or a confirmed
+`thread.deleted` sets `evidence.deleted?`. A catalog reset also ends
+membership for omitted rows. Drop old detail and outstanding reads
+when starting a new membership.
 
 - A running shell run requested at 11:00Z wins over a detail run requested
   at 10:00Z and completed at 10:10Z. A newer detail run wins in reverse.
@@ -101,7 +108,10 @@ outstanding reads when starting a new membership.
   observed status has a nil state until that run supplies a status.
 - For the same run ID, compare sequences on supplied fields where possible.
   A confirmed terminal status can advance a running one. A bare projection
-  has no stream sequence. Never assign it the cursor of another stream.
+  has no stream sequence. The pinned server derives [shell updates](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/apps/server/src/orchestration-v2/ShellStream.ts#L790-L820)
+  and [thread snapshot sequences](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/apps/server/src/orchestration-v2/ProjectionStore.ts#L8366-L8376)
+  from the same event store. A merged shell row has no per-field sequence.
+  Never stamp it with a catalog cursor or a later poll's watermark.
 - Message ordering is independent. Compare edits to one message by update
   time and different messages by creation time, then ID. Shell previews
   can omit creation time. An edit timestamp alone cannot order different IDs.
@@ -109,6 +119,20 @@ outstanding reads when starting a new membership.
   `:missing`, `:filtered`, `:cleared` and `{:value, metadata}`. An explicit
   shell clear blocks an unorderable cached preview. Old board rows cannot
   recover presence information. Start from source data when migrating.
+  Equal edits with the same ID and preview report `:same_message`.
+
+To retain the previous eligible snippet across a role-filtered shell
+update, pass the prior shell observation when projecting the next merged
+row for the same membership. Omit it after replacement or removal.
+
+```elixir
+{:ok, next_shell} =
+  T3.Board.project({:shell, merged_row}, Keyword.put(opts, :previous, shell_fact))
+```
+
+The field still reports `:filtered`. Without previous evidence or an
+eligible detail message the snippet is nil. An explicit clear drops
+the retained preview.
 
 ## Prepare before transfer
 
@@ -137,8 +161,9 @@ thread event chunks. Restore compact or deferred wire encodings first.
 Shell snapshots and enrichment stay on the shell path. Previews are
 normalized once and copied away from the source frame. Even a single
 Unicode grapheme can exceed a byte budget. The default 4 MiB limit
-applies to the entire prepared list's external term size, including
-replacement snapshots. It does not bound decoding or peak heap usage.
+counts the sum of `:erlang.external_size/1` for each prepared item,
+including replacement snapshots. The buffer uses this same measure
+and also enforces its item limit. Decoding and peak heap usage can be higher.
 On `{:error, :too_large}`, drain earlier work first and reduce locally
 or recover explicitly. Never retain a separate unmetered snapshot.
 

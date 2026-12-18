@@ -11,6 +11,11 @@ defmodule T3.RPC.Subscription do
   Keep the returned ticket with that work. Submit `{:applied, ticket}` once
   the batch was applied, in order. The state never retains a chunk.
 
+  `:begin_required` means an attempt to connect or admit work lacks an
+  open generation. No ticket was issued. Resolve the generation at ingress
+  before acknowledging the chunk. Never retag queued work from an old
+  connection. Unknown events in the current generation raise ArgumentError.
+
   Use `:poll` to request a token. Gate every result, including timeouts and
   missing threads, with `{:poll_result, token}` before taking any action.
   Use `:invalidate` on removal or lost work. `:full` requests a drain,
@@ -63,6 +68,7 @@ defmodule T3.RPC.Subscription do
           | {:poll_result, token()}
   @type action ::
           :ignore
+          | :begin_required
           | :drain
           | :reconcile
           | :request_snapshot
@@ -99,6 +105,10 @@ defmodule T3.RPC.Subscription do
   end
 
   def step(%__MODULE__{generation: g} = s, {g, event}), do: transition(s, event)
+
+  def step(%__MODULE__{} = s, {g, _}) when is_integer(g) and g > s.generation,
+    do: {s, [:begin_required]}
+
   def step(%__MODULE__{} = s, {_, _}), do: {s, [:ignore]}
 
   defp transition(s, :invalidate),
@@ -116,8 +126,17 @@ defmodule T3.RPC.Subscription do
 
   defp transition(s, {:poll_result, _}), do: {s, [:ignore]}
 
-  defp transition(%{connection: status} = s, _) when status in [:disconnected, :stopped],
-    do: {s, [:ignore]}
+  defp transition(%{connection: status} = s, event) when status in [:disconnected, :stopped] do
+    case event do
+      {:status, :connected} -> {s, [:begin_required]}
+      {:admitted, _} -> {s, [:begin_required]}
+      failure when failure in [:full, :too_large] -> {s, [:begin_required]}
+      {:status, {:stopped, _}} -> disconnect(s, :stopped)
+      {:status, :disconnected} -> {s, [:ignore]}
+      {:applied, _} -> {s, [:ignore]}
+      _ -> invalid_event!()
+    end
+  end
 
   defp transition(s, {:status, :connected}), do: {%{s | connection: :connected, poll: nil}, []}
   defp transition(s, {:status, :disconnected}), do: disconnect(s, :disconnected)
@@ -171,6 +190,9 @@ defmodule T3.RPC.Subscription do
   end
 
   defp transition(s, {:applied, _}), do: {s, [:ignore]}
+  defp transition(_, _), do: invalid_event!()
+
+  defp invalid_event!, do: raise(ArgumentError, "unknown subscription event")
 
   defp disconnect(s, connection) do
     state = %{

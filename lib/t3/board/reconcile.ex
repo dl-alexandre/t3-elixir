@@ -11,12 +11,15 @@ defmodule T3.Board.Reconcile do
       shell.policy != detail.policy ->
         {:error, :policy_mismatch}
 
-      shell.deleted? or detail.deleted? ->
-        {:ok,
-         %{
-           row: nil,
-           evidence: %{deleted?: true, source: if(shell.deleted?, do: :shell, else: :detail)}
-         }}
+      shell.removed? or shell.deleted? or detail.deleted? ->
+        evidence = %{
+          removed?: shell.removed?,
+          deleted?: shell.deleted? or detail.deleted?,
+          location: shell.location,
+          source: if(detail.deleted? and not shell.deleted?, do: :detail, else: :shell)
+        }
+
+        {:ok, %{row: nil, evidence: evidence}}
 
       true ->
         combine(shell, detail)
@@ -49,6 +52,7 @@ defmodule T3.Board.Reconcile do
 
     evidence = %{
       deleted?: false,
+      removed?: false,
       title: title.source,
       archive: archive.source,
       run: %{source: selected.source, reason: reason, fields: run, activity_at: at},
@@ -164,6 +168,13 @@ defmodule T3.Board.Reconcile do
       else: {s, :cleared}
   end
 
+  defp message_source(
+         %{message: :filtered, retained_message: prior} = s,
+         %{message: {:value, _}} = d
+       )
+       when is_map(prior),
+       do: message_source(%{s | message: {:value, prior}}, d)
+
   defp message_source(%{message: {:value, a}} = s, %{message: {:value, b}} = d) do
     same = same_id?(a, b)
     key = if same, do: "updatedAt", else: "createdAt"
@@ -172,6 +183,9 @@ defmodule T3.Board.Reconcile do
     case compare_time(a[key], b[key]) do
       order when order in [:gt, :lt] ->
         choose(s, d, order, if(same, do: :later_edit, else: :later_creation))
+
+      :eq when same and s.row.last_message_snippet == d.row.last_message_snippet ->
+        {s, :same_message}
 
       :eq when is_binary(left) and is_binary(right) and left != right ->
         if left > right, do: {s, :id_tie_break}, else: {d, :id_tie_break}
@@ -184,7 +198,8 @@ defmodule T3.Board.Reconcile do
   end
 
   defp message_source(s, %{message: {:value, _}} = d), do: {d, s.message}
-  defp message_source(s, _), do: {s, :missing}
+  defp message_source(%{message: :filtered} = s, _), do: {s, :filtered}
+  defp message_source(s, d), do: {s, d.message}
 
   defp choose(s, _, :gt, reason), do: {s, reason}
   defp choose(_, d, :lt, reason), do: {d, reason}

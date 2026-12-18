@@ -81,6 +81,28 @@ defmodule T3.SubscriptionTest do
     assert {^s, [:ignore]} = Sub.step(s, {0, {:poll_result, t}})
   end
 
+  test "a missed generation boundary is observable before acknowledging any work" do
+    current = Sub.new(stream: :shell)
+    {active, []} = step(current, {:status, :connected})
+    {disconnected, []} = step(active, {:status, :disconnected})
+    {stopped, []} = step(disconnected, {:status, {:stopped, %{stage: :credentials}}})
+    assert stopped.connection == :stopped
+
+    for s <- [current, active, disconnected, stopped] do
+      assert_raise ArgumentError, fn -> step(s, {:status, :unknown}) end
+      assert_raise ArgumentError, fn -> step(s, :typo) end
+      assert {^s, [:begin_required]} = Sub.step(s, {1, {:admitted, @snapshot}})
+    end
+
+    for s <- [disconnected, stopped] do
+      assert {^s, [:begin_required]} = step(s, {:status, :connected})
+      assert {^s, [:begin_required]} = step(s, {:admitted, @snapshot})
+      {next, []} = Sub.step(s, {:begin, 1})
+      assert {^next, [:ignore]} = Sub.step(next, {0, {:admitted, @snapshot}})
+      assert {_, [{:apply, _}]} = step(next, {:admitted, @snapshot})
+    end
+  end
+
   test "ordered drains, rejected work and interrupted generations do not invent progress" do
     s = Sub.new(stream: :thread)
     snap = %{"thread" => %{"id" => "t"}}

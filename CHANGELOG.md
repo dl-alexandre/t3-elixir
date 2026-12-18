@@ -5,18 +5,25 @@
 - Keep separate shell and detail observations with `T3.Board.project/2`.
   Use `reconcile/2` to select run and message evidence independently.
   An older detail window can no longer override a provably newer shell
-  run when using this opt-in path.
+  run when using this opt-in path. A shell removal identifies the list a
+  thread left. Only a confirmed deletion sets `evidence.deleted?`.
+- **Sorting change for adopters of reconciliation.** The combined row's
+  `last_turn_at` belongs to the selected run. Consumers sorting by broader
+  activity can keep using the times in `evidence.activity.shell` and
+  `evidence.activity.detail`. Existing `Board.apply/3` output is unchanged.
 - Prepare detached, policy-bound thread inputs with `T3.Board.prepare/2`.
-  Both board reducers and the existing buffer accept them. Ordinary
+  Preparation and buffer admission charge the same bytes per item. Ordinary
   snippets also release their backing message binary.
 - Compact changed shell rows with `T3.Shell.apply_with_changes/3`.
   Choose a board view or omit message previews in a metadata view.
 - Track subscription progress and invalidate late polls with the pure
-  `T3.RPC.Subscription` reducer. Existing Reader callbacks are unchanged.
+  `T3.RPC.Subscription` reducer. It reports `:begin_required` when a new
+  connection needs a generation. Existing Reader callbacks are unchanged.
 - Classify command outcomes and produce bounded diagnostic fields with
-  `T3.Error.outcome/1`, `tags/1` and `safe_summary/1`.
+  `T3.Error.outcome/1`, `tags/1` and `safe_summary/1`. Pass `:command` as
+  the second argument to `outcome` or `safe_summary` for known writes.
 - Read one history window at a time with `T3.Thread.History`. Expand a
-  deferred group through its anchor with `History.work/3`. Inspect
+  deferred group through its anchor with the experimental `History.work/3`. Inspect
   pending requests observed in a projection with
   `T3.Thread.Request.from_projection/1`. Coverage remains explicit.
 

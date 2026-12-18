@@ -8,9 +8,9 @@ credentials, T3 tokens or live-environment configuration.
 
 ## Board reconciliation and bounded inputs (0.6.4)
 
-All 253 tests passed locally on macOS with Elixir 1.20.5 and OTP 29.1.2,
+All 262 tests passed locally on macOS with Elixir 1.20.5 and OTP 29.1.2,
 including seven live tests against a disposable T3 Code 0.1.16 server.
-The 246 offline tests also passed on Elixir 1.18.4 with OTP 27 and
+The 255 offline tests also passed on Elixir 1.18.4 with OTP 27 and
 Elixir 1.19.4 with OTP 28.
 
 Separate randomized checks found no mismatches in 60,000 comparisons
@@ -18,6 +18,10 @@ against the 0.6.3 default board, 20,000 sequences of raw and prepared
 board inputs with subsequent events, or 40,000 sequences comparing full
 and incrementally compacted shell catalogs. The large-message regression
 test verifies that a 2,000-byte preview releases its 4,200,000-byte source.
+Another 3,000 randomized sequences matched across direct, prepared and
+buffered observations. The Reader fixture forced an ACK failure after
+applying a chunk and verified recovery through enrichment and replay
+without a fresh snapshot.
 
 In a local 10,000-thread synthetic catalog, changing one title produced
 the same retained rows as projecting the entire catalog again. The median
@@ -30,7 +34,8 @@ messages spanned the initial window and an older page. Conversation and
 activity returned every message ID once in order, both with and without
 work deferral. The work view needs a deferred item's cursor and source ID.
 HTTP fixtures cover that traversal, cursor cycles, scope changes and
-sequence drift. Traversal cannot establish a complete frozen transcript.
+sequence drift. Expansion of actual deferred groups remains experimental.
+Traversal cannot establish a complete frozen transcript.
 
 ## Board buffering and native commands (0.6.3)
 

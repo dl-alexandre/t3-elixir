@@ -1,18 +1,22 @@
 defmodule T3.Board.Observation do
   @moduledoc """
   A single source's evidence for `T3.Board.reconcile/2`. Keep shell and detail
-  observations separately. A nil row with `deleted?: true` records removal.
+  observations separately. A shell removal records `removed?: true` and
+  the affected `location` when supplied. Only a confirmed deletion sets
+  `deleted?: true`. Both yield a nil row for the affected view.
 
   `run` uses wire keys such as `"id"`, `"requestedAt"` and `"completedAt"`.
   Use `field/2` to distinguish absent keys and explicit clears. `message`
-  contains only ordering fields and role, or a presence flag. Sequences are
+  contains only ordering fields and role, or a presence flag. When a shell
+  preview is filtered, `retained_message` can hold the ordering fields of
+  the previous eligible preview. Sequences are
   evidence on the fields supplied, never an inferred cross-stream watermark.
   """
   alias T3.Board
   alias T3.Board.{Policy, Prepared, Thread}
   alias T3.RPC.Cursor
 
-  @derive {Inspect, only: [:source, :deleted?]}
+  @derive {Inspect, only: [:source, :deleted?, :removed?]}
   defstruct [
     :host,
     :thread_id,
@@ -21,12 +25,15 @@ defmodule T3.Board.Observation do
     :row,
     :sequence,
     :message_sequence,
+    :retained_message,
+    :location,
     run: %{},
     run_sequences: %{},
     title: :missing,
     archive: :missing,
     message: :missing,
-    deleted?: false
+    deleted?: false,
+    removed?: false
   ]
 
   @type presence :: :missing | :cleared | :filtered | {:value, term()}
@@ -38,12 +45,15 @@ defmodule T3.Board.Observation do
           row: Thread.t() | nil,
           sequence: Cursor.t(),
           message_sequence: Cursor.t(),
+          retained_message: map() | nil,
           run: map(),
           run_sequences: map(),
           title: presence(),
           archive: presence(),
           message: presence(),
-          deleted?: boolean()
+          deleted?: boolean(),
+          removed?: boolean(),
+          location: String.t() | nil
         }
 
   @doc "Read :title, :archive, :message or a wire key of the selected run."
@@ -69,7 +79,8 @@ defmodule T3.Board.Observation do
     limit = Prepared.limit!(opts)
     initial = %__MODULE__{source: source, host: host, policy: policy}
 
-    with {:ok, obs} <- observe(initial, value, opts) do
+    with {:ok, current} <- observe(initial, value, opts),
+         {:ok, obs} <- retain_preview(current, opts[:previous]) do
       cond do
         is_nil(obs.thread_id) -> {:error, :missing_thread}
         :erlang.external_size(obs) > limit -> {:error, :too_large}
@@ -78,10 +89,58 @@ defmodule T3.Board.Observation do
     end
   end
 
+  defp retain_preview(%{source: :detail} = obs, _), do: {:ok, obs}
+  defp retain_preview(obs, nil), do: {:ok, obs}
+
+  defp retain_preview(
+         %{thread_id: id, host: host, policy: policy} = obs,
+         %__MODULE__{source: :shell, host: host, policy: policy} = old
+       ) do
+    previous =
+      case old.message do
+        {:value, fields} -> fields
+        _ -> old.retained_message
+      end
+
+    cond do
+      old.thread_id != id ->
+        {:error, :identity_mismatch}
+
+      obs.message == :filtered and is_map(previous) and obs.row != nil and old.row != nil ->
+        row = %{
+          obs.row
+          | last_message_snippet: old.row.last_message_snippet,
+            __meta__: Map.put(obs.row.__meta__, :message, old.row.__meta__.message)
+        }
+
+        {:ok,
+         %{obs | row: row, retained_message: previous, message_sequence: old.message_sequence}}
+
+      true ->
+        {:ok, obs}
+    end
+  end
+
+  defp retain_preview(_, _), do: {:error, :incompatible_input}
+
   defp observe(%{source: :shell} = obs, value, opts) do
     case value do
-      %{"kind" => "thread.removed", "threadId" => id} ->
-        shell(obs, %{"id" => id, "deletedAt" => true}, Cursor.sequence(value), opts)
+      %{"kind" => "thread.removed"} ->
+        id = value["threadId"]
+        location = value["location"]
+
+        if valid_id?(id) and location in [nil, "active", "archive"] do
+          {:ok,
+           %{
+             obs
+             | thread_id: id,
+               removed?: true,
+               location: location,
+               sequence: Cursor.sequence(value)
+           }}
+        else
+          {:error, :invalid_input}
+        end
 
       %{"kind" => "thread.updated"} ->
         case T3.Shell.Event.decode(value) do
@@ -112,15 +171,17 @@ defmodule T3.Board.Observation do
     end
   end
 
-  defp shell(_, %{"latestVisibleMessage" => msg}, _, _) when not is_nil(msg) and not is_map(msg),
-    do: {:error, :invalid_input}
+  defp valid_id?(id), do: is_binary(id) and String.valid?(id) and String.trim(id) != ""
 
-  defp shell(_, %{"latestVisibleMessage" => %{"text" => text}}, _, _)
-       when not is_nil(text) and not is_binary(text),
-       do: {:error, :invalid_input}
+  @strings ~w(title location status latestRunId latestRunRequestedAt latestRunStartedAt
+              latestRunCompletedAt activityRunStartedAt archivedAt deletedAt)
 
   defp shell(obs, %{"id" => id} = thread, seq, opts) when is_binary(id) do
-    if not String.valid?(id) or String.trim(id) == "" do
+    msg = thread["latestVisibleMessage"]
+
+    if not valid_id?(id) or not Prepared.strings?(thread, @strings) or
+         not Prepared.ordinal?(thread["latestRunOrdinal"]) or
+         not (is_nil(msg) or Prepared.strings?(msg, ~w(id role text createdAt updatedAt))) do
       {:error, :invalid_input}
     else
       change = {:put, :thread, id, thread}
@@ -154,6 +215,7 @@ defmodule T3.Board.Observation do
          obs
          | thread_id: id,
            row: row,
+           location: thread["location"],
            deleted?: is_nil(row),
            sequence: seq,
            title: presence(thread, "title"),

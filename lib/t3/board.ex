@@ -37,7 +37,8 @@ defmodule T3.Board do
   @doc """
   Reduce ordinary thread projections and events to detached, policy-specific
   operations before sending them to another process or `T3.Board.Buffer`.
-  The whole list must fit `:max_bytes` (default 4 MiB, external term size).
+  The sum of the items' external term sizes must fit `:max_bytes`
+  (default 4 MiB), the same byte accounting as `T3.Board.Buffer`.
   Use the original stream for signals, cursors and history. Use a fixed
   `:host` and board options for both preparation and reduction.
   """
@@ -48,6 +49,8 @@ defmodule T3.Board do
   @doc """
   Observe a merged shell row or a single thread's detail inputs. Pass the
   last detail observation in `:previous` when applying incremental events.
+  For a merged shell update, pass the prior shell observation to retain the
+  last eligible preview across role-filtered updates. Omit it on resets.
   See `T3.Board.Observation` for field presence and ordering evidence.
   """
   @spec project({:shell, map()} | {:detail, map() | [map()]}, [
@@ -58,7 +61,10 @@ defmodule T3.Board do
 
   @doc """
   Combine observations without changing either source cache. Unprovable
-  ordering retains the shell fact. A deletion returns a nil row.
+  ordering retains the shell fact. Both shell removal and confirmed deletion
+  return a nil row. Check `evidence.removed?` and `evidence.deleted?` separately.
+  The row's activity time belongs to the selected run. See `evidence.activity`
+  for each source's policy-wide time.
   """
   @spec reconcile(Observation.t(), Observation.t()) ::
           {:ok, %{row: Thread.t() | nil, evidence: map()}} | {:error, atom()}

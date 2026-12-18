@@ -332,6 +332,13 @@ resubmit the failure for reconciliation. Use `:invalidate` on removal
 or loss. Forward disconnect and stopped events, and start the next
 connection with `{:begin, next_generation}`.
 
+Reader reconnects internally. Advance the generation before the first
+callback of a new connection, including any catch-up before `:connected`.
+If the reducer returns `[:begin_required]`, no ticket was issued. Resolve
+the connection generation before returning `:ok` to Reader. Preserve any
+already stored batch and avoid admitting it twice. Leave stale work in its
+original generation. Unknown current-generation events raise `ArgumentError`.
+
 `ready?/1` requires connection, a valid baseline, synchronization and
 no pending work. Each replacement snapshot resets local sequence progress
 and needs a new synchronization marker. A marker after resumable replay can satisfy this without

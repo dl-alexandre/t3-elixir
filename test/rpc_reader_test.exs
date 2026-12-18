@@ -309,6 +309,89 @@ defmodule T3.RPC.ReaderTest do
     assert state.baseline?
   end
 
+  test "a failed ACK preserves applied work through enrichment and replay", %{url: url} do
+    alias T3.RPC.Subscription, as: Sub
+    owner = self()
+    ref = make_ref()
+    event = [:t3, :rpc, :reader, :status]
+    :ok = :telemetry.attach(ref, event, &T3.TelemetryTestHandler.handle/4, owner)
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    update = %{"kind" => "thread.updated", "thread" => %{"id" => "t", "status" => "running"}}
+
+    callback = fn data ->
+      send(owner, {:stream, data})
+
+      if data == {:chunk, :shell, [update]} do
+        receive do
+          ^ref -> :ok
+        after
+          5_000 -> raise "expected the test to close the connection during admission"
+        end
+      end
+
+      :ok
+    end
+
+    reader =
+      start_supervised!(
+        T3.Shell.subscription_spec(
+          connect: fn -> {:ok, [url: url]} end,
+          on_event: callback,
+          resume: true,
+          min_backoff: 5
+        )
+      )
+
+    consume = fn state, shell ->
+      assert_receive {:stream, {:chunk, :shell, values}}
+      g = state.generation
+      {state, [{:apply, ticket}]} = Sub.step(state, {g, {:admitted, values}})
+      shell = T3.Shell.apply(shell, values)
+      {state, []} = Sub.step(state, {g, {:applied, ticket}})
+      {state, shell}
+    end
+
+    assert_receive {:stream, {:status, :connected} = connected}
+    {state, []} = Sub.step(Sub.new(stream: :shell), {0, connected})
+    {state, shell} = consume.(state, T3.Shell.new())
+    assert Sub.ready?(state) and state.applied_sequence == 12
+    assert_receive {:reader_wire, first, %{"_tag" => "Ack", "requestId" => id}}
+    rpc = :sys.get_state(reader).rpc
+    send(first, {:chunk, id, [update]})
+    {state, shell} = consume.(state, shell)
+    assert :ok = T3.RPC.close(rpc)
+    send(reader, ref)
+    assert_receive {:stream, {:status, :disconnected} = disconnected}
+    assert_receive {:telemetry_event, ^event, _, %{stage: :ack, reason: :closed}}
+    {state, []} = Sub.step(state, {0, disconnected})
+    assert state.baseline? and not Sub.ready?(state)
+    refute_received {:reader_wire, ^first, %{"_tag" => "Ack"}}
+
+    {state, []} = Sub.step(state, {:begin, 1})
+    assert_receive {:stream, ^connected}
+    {state, []} = Sub.step(state, {1, connected})
+
+    assert_receive {:reader_wire, second,
+                    %{"payload" => %{"afterSequence" => 12}, "id" => resumed}}
+
+    {state, shell} = consume.(state, T3.Shell.apply(shell, connected))
+    refute Sub.ready?(state) or state.snapshot_received?
+
+    delta = %{
+      "kind" => "thread.updated",
+      "sequence" => 13,
+      "thread" => %{"id" => "t", "title" => "new"}
+    }
+
+    send(second, {:chunk, resumed, [delta, %{"kind" => "synchronized"}]})
+    {state, shell} = consume.(state, shell)
+    assert Sub.ready?(state) and not state.snapshot_received?
+    assert state.applied_sequence == 13
+    assert %{"title" => "new", "status" => "running"} = shell.threads["t"]
+    assert T3.RPC.Reader.cursors(reader) == %{shell: 13}
+  end
+
   test "reports failed connections without the endpoint or reason", %{url: url} do
     track_timing()
 

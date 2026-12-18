@@ -27,6 +27,26 @@ defmodule T3.ErrorTest do
     end
   end
 
+  test "safe summaries preserve SDK kinds and apply command context consistently" do
+    for kind <- [:cli, :stream] do
+      error = %Error{kind: kind, message: "private", details: %{token: "secret"}}
+      assert Error.safe_summary(error) == %{kind: kind, tags: [kind], outcome: :unknown}
+    end
+
+    denied = %Error{
+      kind: :rpc,
+      details: [%{"_tag" => "Fail", "error" => %{"_tag" => "EnvironmentAuthorizationError"}}]
+    }
+
+    assert Error.safe_summary(denied).outcome == :unknown
+    assert Error.safe_summary(denied, :command).outcome == :rejected
+
+    for code <- [nil, :outcome_unknown, :not_sent, :setup_failed, :invalid_command] do
+      assert_raise ArgumentError, fn -> Error.outcome(%{denied | code: code}, :other) end
+      assert_raise ArgumentError, fn -> Error.safe_summary(%{denied | code: code}, :other) end
+    end
+  end
+
   test "safe labels ignore arbitrary messages and untrusted structured values" do
     secret = String.duplicate("private-token", 100_000)
 

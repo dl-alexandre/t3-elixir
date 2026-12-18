@@ -121,10 +121,11 @@ defmodule T3.Thread.History do
   end
 
   @doc """
-  Read the first page of deferred work anchored at a row's `sourceItemId`
+  Experimental. Read the first page of deferred work anchored at a row's `sourceItemId`
   in a snapshot or history page. This starts a separate traversal with
   the remaining page budget. Continue it with `next/2`. Keep the original
-  page to continue reading older history.
+  page to continue reading older history. Deferred group traversal has
+  fixture coverage only.
   """
   @spec work(HTTP.t(), t(), String.t()) :: {:ok, t()} | {:error, Error.t()}
   def work(%HTTP{} = http, %__MODULE__{} = page, source_item_id) do

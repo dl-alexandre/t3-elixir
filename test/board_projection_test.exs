@@ -235,6 +235,123 @@ defmodule T3.BoardProjectionTest do
            ).row.last_message_snippet == "new"
   end
 
+  test "a filtered shell update can retain eligible evidence within a membership" do
+    opts = [host: :local, message_roles: ["assistant"]]
+    shell = Map.put(@shell, "latestVisibleMessage", @msg)
+
+    filtered = %{
+      shell
+      | "latestVisibleMessage" => %{@msg | "id" => "u", "role" => "user", "text" => "private"}
+    }
+
+    initial = project({:shell, shell}, opts)
+    empty = project({:detail, detail(@run)}, opts)
+
+    assert %{row: %{last_message_snippet: nil}, evidence: %{message: %{reason: :filtered}}} =
+             join(filtered, detail(@run), opts)
+
+    retained =
+      Enum.reduce(1..2, initial, fn _, prior ->
+        project({:shell, filtered}, Keyword.put(opts, :previous, prior))
+      end)
+
+    assert retained.message == :filtered
+
+    assert {:ok,
+            %{row: %{last_message_snippet: "first"}, evidence: %{message: %{reason: :filtered}}}} =
+             Board.reconcile(retained, empty)
+
+    edited =
+      project({:detail, detail(@run, [%{@msg | "updatedAt" => @c, "text" => "edited"}])}, opts)
+
+    assert {:ok, %{row: %{last_message_snippet: "edited"}}} = Board.reconcile(retained, edited)
+
+    clear =
+      project(
+        {:shell, %{shell | "latestVisibleMessage" => nil}},
+        Keyword.put(opts, :previous, retained)
+      )
+
+    assert {:ok, %{row: %{last_message_snippet: nil}}} = Board.reconcile(clear, edited)
+
+    assert {:error, :identity_mismatch} =
+             Board.project(
+               {:shell, %{filtered | "id" => "other"}},
+               Keyword.put(opts, :previous, initial)
+             )
+
+    assert {:error, :incompatible_input} =
+             Board.project({:shell, filtered}, Keyword.put(@opts, :previous, initial))
+  end
+
+  test "message ties distinguish identical evidence from conflicting previews" do
+    shell = Map.put(@shell, "latestVisibleMessage", Map.delete(@msg, "createdAt"))
+    assert join(shell, detail(@run, [@msg])).evidence.message.reason == :same_message
+
+    assert join(shell, detail(@run, [%{@msg | "text" => "conflict"}])).evidence.message.reason ==
+             :incomparable
+  end
+
+  test "the selected run time stays independent of both source activity clocks" do
+    shell = Map.put(@shell, "activityRunStartedAt", "2026-12-17T11:20:00Z")
+    run = Map.put(@run, "startedAt", "2026-12-17T11:00:05Z")
+    turns = [%{"startedAt" => "2026-12-17T11:30:00Z"}]
+    result = join(shell, Map.put(detail(run), "providerTurns", turns))
+    assert result.row.last_turn_at == run["startedAt"]
+
+    assert result.evidence.activity == %{
+             shell: shell["activityRunStartedAt"],
+             detail: hd(turns)["startedAt"]
+           }
+  end
+
+  test "shell removals are scoped to a list and do not invent a deletion" do
+    for location <- ["active", "archive", nil] do
+      removal = %{
+        "kind" => "thread.removed",
+        "threadId" => "t",
+        "location" => location,
+        "sequence" => 23
+      }
+
+      obs = project({:shell, removal})
+      assert obs.removed? and not obs.deleted?
+      assert obs.sequence == 23
+
+      assert %{
+               row: nil,
+               evidence: %{removed?: true, deleted?: false, source: :shell, location: ^location}
+             } =
+               join(removal, detail(@run))
+
+      assert %{row: nil, evidence: %{removed?: true, deleted?: true, source: :detail}} =
+               join(removal, event("thread.deleted", %{}))
+    end
+
+    assert %{row: nil, evidence: %{removed?: false, deleted?: true, source: :shell}} =
+             join(Map.put(@shell, "deletedAt", @c), detail(@run))
+
+    assert %{row: nil, evidence: %{removed?: false, deleted?: true, source: :detail}} =
+             join(@shell, event("thread.deleted", %{}))
+  end
+
+  test "malformed shell fields produce errors for rows and wrapped events" do
+    for {key, value} <- [
+          {"latestRunRequestedAt", 5},
+          {"latestRunOrdinal", "bad"},
+          {"latestVisibleMessage", %{"text" => <<255, 254, 32>>}},
+          {"title", %{}},
+          {"status", 7},
+          {"archivedAt", 5}
+        ] do
+      row = Map.put(@shell, key, value)
+      assert {:error, :invalid_input} = Board.project({:shell, row}, @opts)
+
+      assert {:error, :invalid_input} =
+               Board.project({:shell, %{"kind" => "thread.updated", "thread" => row}}, @opts)
+    end
+  end
+
   test "identity, policy, archive and tombstone boundaries" do
     s = project({:shell, @shell})
 
@@ -278,7 +395,7 @@ defmodule T3.BoardProjectionTest do
     assert {:ok, b} = Buffer.put(Buffer.new(max_items: 1), item)
     assert {:error, :full} = Buffer.put(b, item)
     assert Buffer.values(b) == items
-    size = :erlang.external_size([item, item])
+    size = 2 * :erlang.external_size(item)
 
     assert {:ok, [^item, ^item]} =
              Board.prepare([body, body], Keyword.put(opts, :max_bytes, size))
@@ -303,8 +420,31 @@ defmodule T3.BoardProjectionTest do
     end
   end
 
+  test "the preparation budget matches admission into an empty buffer at every list size" do
+    for count <- [1, 2, 7, 40] do
+      values = List.duplicate(event("run.updated", @run), count)
+      {:ok, prepared} = Board.prepare(values, @opts)
+      bytes = Enum.sum(Enum.map(prepared, &:erlang.external_size/1))
+      assert {:ok, ^prepared} = Board.prepare(values, host: :local, max_bytes: bytes)
+      assert {:ok, _} = Buffer.put(Buffer.new(max_bytes: bytes), prepared)
+      assert {:error, :too_large} = Board.prepare(values, host: :local, max_bytes: bytes - 1)
+      assert {:error, :too_large} = Buffer.put(Buffer.new(max_bytes: bytes - 1), prepared)
+    end
+  end
+
   test "prepared inputs reject incompatible caches, unknown encodings and invalid identities" do
     {:ok, [item]} = Board.prepare(detail(@run), @opts)
+
+    for input <- [
+          [detail(@run) | :invalid_tail],
+          detail([@run, %{@old | "ordinal" => "bad"}]),
+          event("run.updated", %{"id" => "r2", "ordinal" => "bad"}),
+          put_in(detail(@run), ["thread", "title"], %{"private" => "data"}),
+          event("thread.updated", %{"id" => "t", "title" => 42})
+        ] do
+      assert {:error, :invalid_input} = Board.prepare(input, @opts)
+      assert {:error, :invalid_input} = Board.project({:detail, input}, @opts)
+    end
 
     for opts <- [[host: :peer], [host: :local, message_roles: []]] do
       assert_raise ArgumentError, fn -> Board.apply(%{}, item, opts) end

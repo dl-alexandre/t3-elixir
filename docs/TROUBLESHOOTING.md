@@ -32,7 +32,10 @@ logging the original exception, which can still include server text.
 
 For a native write, `T3.Error.outcome(error, :command)` distinguishes
 `:not_sent`, `:rejected`, `:outcome_unknown` and `:unknown`. Omit the
-context on a generic error. An authorization failure alone can also come
+context on a generic error. Pass the same `:command` context to
+`T3.Error.safe_summary(error, :command)` to include the command outcome.
+Only `:command` and the default `:unknown` are accepted. Both functions
+raise `ArgumentError` for other contexts. A permission failure alone can also come
 from a read. Setup failure means the scoped callback never ran. A launch
 can return a rejection after changing state. Reconcile uncertain writes
 before retrying. These labels never trigger retries.

@@ -5,7 +5,9 @@ defmodule T3.Error do
   @type t :: %__MODULE__{kind: atom(), code: term(), details: term(), message: String.t()}
 
   @type outcome :: :not_sent | :rejected | :outcome_unknown | :unknown
-  @kinds ~w(configuration timeout transport closed overloaded protocol rpc http
+  @type context :: :unknown | :command
+  @type summary :: %{kind: atom(), tags: [atom()], outcome: outcome()}
+  @kinds ~w(configuration timeout transport closed overloaded protocol rpc http cli stream
             local_auth oauth tool not_found authentication authorization)a
   @codes ~w(not_sent outcome_unknown invalid_command invalid_json setup_failed
             issue_failed ticket_failed revoke_failed thread_not_found invalid_history
@@ -37,14 +39,18 @@ defmodule T3.Error do
   follow partial changes. No outcome establishes retry safety.
   """
   @spec outcome(t()) :: outcome()
-  @spec outcome(t(), :unknown | :command) :: outcome()
+  @spec outcome(t(), context()) :: outcome()
   def outcome(error, context \\ :unknown)
+
+  def outcome(%__MODULE__{}, context) when context not in [:unknown, :command],
+    do: raise(ArgumentError, "expected :unknown or :command as the error context")
+
   def outcome(%__MODULE__{code: :outcome_unknown}, _), do: :outcome_unknown
 
   def outcome(%__MODULE__{code: code}, _)
       when code in [:not_sent, :setup_failed, :invalid_command], do: :not_sent
 
-  def outcome(%__MODULE__{} = error, context) when context in [:unknown, :command] do
+  def outcome(%__MODULE__{} = error, context) do
     case declared(error) do
       :command_failure -> :rejected
       :authorization when context == :command -> :rejected
@@ -52,10 +58,14 @@ defmodule T3.Error do
     end
   end
 
-  @doc "Bounded operational metadata without raw messages, codes, identities or payloads."
-  @spec safe_summary(t()) :: %{kind: atom(), tags: [atom()], outcome: outcome()}
-  def safe_summary(%__MODULE__{} = error),
-    do: %{kind: kind(error), tags: tags(error), outcome: outcome(error)}
+  @doc """
+  Bounded operational metadata without raw messages, codes, identities or
+  payloads. Pass the same optional command context as for `outcome/2`.
+  """
+  @spec safe_summary(t()) :: summary()
+  @spec safe_summary(t(), context()) :: summary()
+  def safe_summary(%__MODULE__{} = error, context \\ :unknown),
+    do: %{kind: kind(error), tags: tags(error), outcome: outcome(error, context)}
 
   defp kind(%{kind: kind}) when kind in @kinds, do: kind
   defp kind(_), do: :unknown

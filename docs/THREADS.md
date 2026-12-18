@@ -255,7 +255,8 @@ Repeated cursors and inconsistent pagination fields return errors.
 The server can change between pages. Check `snapshot_sequence` and
 `sequence_changed?` before combining them.
 
-For a large activity history, pass `defer_work: true` to `open/3` to let
+The `work/3` helper is experimental. Its group expansion has been tested
+with HTTP fixtures. For a large activity history, pass `defer_work: true` to `open/3` to let
 T3 fold work into groups. If a row in `window.projection["visibleTurnItems"]`
 or `page.items` has an `item.deferredWork.cursor`, pass its `sourceItemId`
 and the window containing it to `work/3`.
