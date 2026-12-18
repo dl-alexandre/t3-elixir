@@ -64,6 +64,59 @@ defmodule T3.LocalAuth do
   @spec connection_options(GenServer.server()) :: {:ok, keyword()} | {:error, Error.t()}
   def connection_options(server), do: GenServer.call(server, :connection_options, :infinity)
 
+  @doc """
+  Issue a one-minute read session and run a callback with its private RPC process.
+
+  Accepts a loopback `:base_url`, the options for `issue/1` (including overrides
+  for `:ttl` and `:scopes`), `:ticket`, `:connect_timeout` and `:timeout`.
+  The connection is valid only during the callback. Setup failures return an
+  error tuple. The callback's return, exception, throw or exit is preserved.
+
+  Close and revocation failures emit `[:t3, :local_auth, :cleanup]` with
+  `%{count: 1}` and `%{stage: :close | :revoke, outcome: :error}`. Watch this
+  event separately from the operation result. Uncatchable termination can
+  prevent revocation. Choose a TTL long enough for the operation.
+  """
+  @spec with_rpc(keyword(), (pid() -> result)) :: result | {:error, Error.t()} when result: term()
+  def with_rpc(opts, fun) when is_function(fun, 1) do
+    opts = Keyword.put_new(opts, :ttl, "1m")
+
+    with {:ok, state} <- provider_state(opts),
+         {:ok, credential} <- issue(opts) do
+      try do
+        {connection, _} = connect_options(%{state | credential: credential})
+        limits = Keyword.take(opts, [:connect_timeout, :timeout])
+
+        with {:ok, connection} <- connection,
+             {:ok, rpc} <- T3.RPC.start_scoped(connection ++ limits) do
+          try do
+            fun.(rpc)
+          after
+            cleanup(:close, fn -> T3.RPC.close_scoped(rpc) end)
+          end
+        end
+      after
+        cleanup(:revoke, fn -> revoke(credential, opts) end)
+      end
+    end
+  end
+
+  defp cleanup(stage, fun) do
+    result =
+      try do
+        fun.()
+      catch
+        _, _ -> :error
+      end
+
+    if result != :ok do
+      :telemetry.execute([:t3, :local_auth, :cleanup], %{count: 1}, %{
+        stage: stage,
+        outcome: :error
+      })
+    end
+  end
+
   @doc "Discard and revoke a cached session, for example after explicit server revocation."
   @spec invalidate(GenServer.server()) :: :ok
   def invalidate(server), do: GenServer.call(server, :invalidate, :infinity)
@@ -304,8 +357,16 @@ defmodule T3.LocalAuth do
   defp credential(_), do: :error
 
   defp local_urls(origin) when is_binary(origin) do
-    uri = URI.parse(origin)
+    with {:ok, %URI{port: port} = uri} when port in 1..65_535 <- URI.new(origin) do
+      local_urls(uri, origin)
+    else
+      _ -> :error
+    end
+  end
 
+  defp local_urls(_), do: :error
+
+  defp local_urls(uri, origin) do
     cond do
       is_binary(uri.host) and uri.host not in ["localhost", "127.0.0.1", "::1"] ->
         {:error, :non_local_origin}
@@ -321,6 +382,5 @@ defmodule T3.LocalAuth do
     end
   end
 
-  defp local_urls(_), do: :error
   defp error(code, message), do: {:error, %Error{kind: :local_auth, code: code, message: message}}
 end

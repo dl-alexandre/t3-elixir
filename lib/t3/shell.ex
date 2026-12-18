@@ -40,6 +40,29 @@ defmodule T3.Shell do
   @spec new() :: t()
   def new, do: %__MODULE__{}
 
+  @board_fields ~w(id title projectId location archivedAt deletedAt status
+                   latestRunId latestRunRequestedAt latestRunStartedAt latestRunCompletedAt
+                   activeRunId activityRunStatus activityRunStartedAt latestRunBackgroundWake
+                   latestVisibleMessage latestUserAuthoredMessageAt pendingRuntimeRequest
+                   pendingRequestCount pendingBackgroundTasks settledOverride settledAt unsettledAt
+                   lineage parentThreadId rootThreadId relationshipToParent sideChat workflowStep
+                   modelSelection providerInstanceId)
+
+  @doc """
+  Return a smaller catalog for `T3.Board` and the shell status, request, model
+  and lineage helpers. Keeps complete projects, nested values, sequence and
+  readiness flags. Unknown thread fields are dropped. This is not redaction.
+
+  This view supports further sparse merges for those consumers. Compact again
+  after merging to prune new fields. Keep the original catalog if you need
+  full change records, other fields or a durable copy for future SDK versions.
+  """
+  @spec compact(t(), :board) :: t()
+  def compact(%__MODULE__{} = shell, :board) do
+    threads = Map.new(shell.threads, fn {key, row} -> {key, Map.take(row, @board_fields)} end)
+    %{shell | threads: threads}
+  end
+
   @doc """
   Fold an ordered shell item, chunk list or reader callback event into the catalog.
 

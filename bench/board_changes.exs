@@ -25,6 +25,53 @@ defmodule BoardChangesBench do
       compare("#{count} rows, 100 edits to five rows", rows, edits)
       compare("#{count} rows, replacement snapshot", rows, %{"threads" => tl(threads)})
     end
+
+    edits =
+      for n <- 1..1000 do
+        payload = %{
+          "id" => "m",
+          "role" => "assistant",
+          "text" => "Edit #{n}",
+          "createdAt" => "2026-01-01T00:00:00Z",
+          "updatedAt" => DateTime.to_iso8601(DateTime.add(~U[2026-01-01 00:00:00Z], n))
+        }
+
+        %{
+          "kind" => "event",
+          "event" => %{"type" => "message.updated", "threadId" => "t", "payload" => payload}
+        }
+      end
+
+    chunks = Enum.chunk_every(edits, 10)
+    direct = fn -> Board.apply(%{}, edits, host: :local) end
+    compact = fn -> Board.apply(%{}, Board.compact(edits), host: :local) end
+
+    buffered = fn ->
+      buffer =
+        Enum.reduce(chunks, Board.Buffer.new(), fn chunk, buffer ->
+          {:ok, next} = Board.Buffer.put(buffer, chunk)
+          next
+        end)
+
+      Board.apply(%{}, Board.Buffer.values(buffer), host: :local)
+    end
+
+    expected = direct.()
+    ^expected = compact.()
+    ^expected = buffered.()
+    bytes = fn values -> Enum.sum(Enum.map(values, &:erlang.external_size/1)) end
+
+    IO.puts(
+      "1000 consecutive edits | direct µs | compact + apply µs | buffer + apply µs | input bytes | retained bytes"
+    )
+
+    IO.puts(
+      Enum.join(
+        ["One message" | Enum.map([direct, compact, buffered], &median_us/1)] ++
+          [bytes.(edits), bytes.(Board.compact(edits))],
+        " | "
+      )
+    )
   end
 
   defp compare(label, rows, events) do

@@ -62,6 +62,13 @@ defmodule T3.RPC.Reader do
   `:reason` metadata. Reasons use a fixed set of categories.
   Provider errors, server messages, stream identifiers and credentials are omitted.
 
+  `[:t3, :rpc, :reader, :timing]` reports `:duration` in native time units.
+  Metadata includes `:stage` (credentials, connect, establish or synchronize),
+  `:stream` (connection, shell, thread or other), and `:outcome` (ok or error).
+  Synchronization runs from subscription setup until ACK of the first requested
+  marker, including consumer delays, or a reconnect. Credential providers
+  run synchronously and can delay status calls.
+
   See the board integration guide for a complete supervision example. Credentials
   and callback state are omitted from process status output.
   """
@@ -195,6 +202,7 @@ defmodule T3.RPC.Reader do
         streams: streams,
         rpc: nil,
         ids: %{},
+        syncing: %{},
         timer: nil,
         min: min,
         max: max,
@@ -228,9 +236,11 @@ defmodule T3.RPC.Reader do
   def handle_info({:connect, marker}, %{timer: {_, marker}} = state) do
     state = %{state | timer: nil}
 
-    case state.connect.() do
+    case timed(:credentials, :connection, state.connect) do
       {:ok, opts} when is_list(opts) ->
-        case RPC.start_link(Keyword.put(opts, :owner, self())) do
+        open = fn -> RPC.start_link(Keyword.put(opts, :owner, self())) end
+
+        case timed(:connect, :connection, open) do
           {:ok, rpc} ->
             state = %{state | rpc: rpc}
 
@@ -241,7 +251,7 @@ defmodule T3.RPC.Reader do
                 telemetry_status(:connected)
                 {:noreply, state}
 
-              {:error, reason} ->
+              {:error, reason, state} ->
                 retry(state, :establish, reason)
             end
 
@@ -305,11 +315,23 @@ defmodule T3.RPC.Reader do
       cursor = Map.get(acc.cursors, stream.key)
       payload = subscription_payload(stream, cursor)
 
-      with :ok <- catch_up(acc, stream),
-           {:ok, id} <- RPC.subscribe(acc.rpc, stream.method, payload) do
-        {:cont, {:ok, %{acc | ids: Map.put(acc.ids, id, stream.key)}}}
-      else
-        {:error, reason} -> {:halt, {:error, reason}}
+      kind = stream_kind(stream.method)
+
+      open = fn ->
+        with :ok <- catch_up(acc, stream), do: RPC.subscribe(acc.rpc, stream.method, payload)
+      end
+
+      case timed(:establish, kind, open) do
+        {:ok, id} ->
+          syncing =
+            if kind != :other and match?(%{"requestCompletionMarker" => true}, payload),
+              do: Map.put(acc.syncing, id, {kind, System.monotonic_time()}),
+              else: acc.syncing
+
+          {:cont, {:ok, %{acc | ids: Map.put(acc.ids, id, stream.key), syncing: syncing}}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason, acc}}
       end
     end)
   end
@@ -330,7 +352,8 @@ defmodule T3.RPC.Reader do
     # Its request IDs may be reused by the next connection.
     flush_old_messages()
     if state.drain_timer, do: Process.cancel_timer(elem(state.drain_timer, 0))
-    state = %{state | rpc: nil, ids: %{}, deferred: %{}, drain_timer: nil}
+    for {_, {kind, start}} <- state.syncing, do: timing(:synchronize, kind, start, :error)
+    state = %{state | rpc: nil, ids: %{}, syncing: %{}, deferred: %{}, drain_timer: nil}
     failure = %{stage: stage, reason: reason_kind(reason)}
 
     if state.reconnects == state.max_reconnects do
@@ -372,6 +395,8 @@ defmodule T3.RPC.Reader do
 
         case RPC.ack(state.rpc, id) do
           :ok ->
+            state = synchronized(state, id, values)
+
             {:noreply,
              %{state | delay: state.min, reconnects: 0, deferred: Map.delete(state.deferred, id)}}
 
@@ -383,6 +408,42 @@ defmodule T3.RPC.Reader do
         state = %{state | deferred: Map.put(state.deferred, id, {key, values})}
         {:noreply, schedule_drain(state)}
     end
+  end
+
+  defp synchronized(state, id, values) do
+    with {:ok, {kind, start}} <- Map.fetch(state.syncing, id),
+         true <- Enum.any?(values, &match?(%{"kind" => "synchronized"}, &1)) do
+      timing(:synchronize, kind, start, :ok)
+      %{state | syncing: Map.delete(state.syncing, id)}
+    else
+      _ -> state
+    end
+  end
+
+  defp stream_kind("orchestration.subscribeThread"), do: :thread
+  defp stream_kind("orchestration.subscribeShell"), do: :shell
+  defp stream_kind(_), do: :other
+
+  defp timed(stage, kind, fun) do
+    start = System.monotonic_time()
+
+    try do
+      result = fun.()
+      timing(stage, kind, start, if(match?({:ok, _}, result), do: :ok, else: :error))
+      result
+    catch
+      type, reason ->
+        timing(stage, kind, start, :error)
+        :erlang.raise(type, reason, __STACKTRACE__)
+    end
+  end
+
+  defp timing(stage, kind, start, outcome) do
+    :telemetry.execute(
+      [:t3, :rpc, :reader, :timing],
+      %{duration: System.monotonic_time() - start},
+      %{stage: stage, stream: kind, outcome: outcome}
+    )
   end
 
   defp schedule_drain(%{drain_timer: nil} = state) do
@@ -443,19 +504,25 @@ defmodule T3.RPC.Reader do
   defp valid_stream?(%{key: _, method: method} = stream) when is_binary(method) do
     resume = Map.get(stream, :resume, false)
 
-    valid_payload?(Map.get(stream, :payload, %{})) and is_boolean(resume) and
+    readable?(method) and valid_payload?(Map.get(stream, :payload, %{})) and is_boolean(resume) and
       (not resume or method in ["orchestration.subscribeShell", "orchestration.subscribeThread"]) and
       case Map.get(stream, :catch_up) do
         nil -> true
-        {read, payload} -> is_binary(read) and valid_payload?(payload)
+        {read, payload} -> readable?(read) and valid_payload?(payload)
         _ -> false
       end
   end
 
   defp valid_stream?(_), do: false
 
+  # These command endpoints must never be replayed on reconnect or health ticks.
+  defp readable?(method),
+    do:
+      is_binary(method) and
+        method not in ["orchestration.launchThread", "orchestration.dispatchCommand"]
+
   defp valid_health?(nil), do: true
-  defp valid_health?({method, payload}), do: is_binary(method) and is_map(payload)
+  defp valid_health?({method, payload}), do: readable?(method) and is_map(payload)
   defp valid_health?(_), do: false
 
   defp reason_kind(%T3.Error{kind: kind}), do: reason_kind(kind)

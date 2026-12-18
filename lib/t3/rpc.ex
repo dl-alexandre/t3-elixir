@@ -73,6 +73,18 @@ defmodule T3.RPC do
     end
   end
 
+  @doc false
+  def start_scoped(opts), do: GenServer.start(__MODULE__, {:scoped, self(), opts})
+
+  @doc false
+  def close_scoped(rpc) do
+    GenServer.call(rpc, :close_scoped, 5_000)
+  catch
+    :exit, _ ->
+      Process.exit(rpc, :kill)
+      :error
+  end
+
   @spec call(GenServer.server(), String.t(), term(), keyword()) :: result()
   def call(rpc, method, payload \\ %{}, opts \\ []),
     do: invoke(rpc, {:call, method, payload, opts})
@@ -107,6 +119,11 @@ defmodule T3.RPC do
   end
 
   @impl true
+  def init({:scoped, owner, opts}) do
+    monitor = Process.monitor(owner)
+    with {:ok, state} <- init(opts), do: {:ok, Map.put(state, :scope, monitor)}
+  end
+
   def init(opts) do
     timeout = Keyword.get(opts, :connect_timeout, 10_000)
 
@@ -379,11 +396,12 @@ defmodule T3.RPC do
     end
   end
 
-  def handle_call(:close, _from, state) do
+  def handle_call(action, _from, state) when action in [:close, :close_scoped] do
     state = fail_all(state, :closed, "RPC connection closed")
 
     case send_ws(state, :close) do
       {:ok, state} -> {:stop, :normal, :ok, state}
+      {:error, state} when action == :close_scoped -> {:stop, :normal, :error, state}
       {:error, state} -> {:stop, :normal, :ok, state}
     end
   end
@@ -409,6 +427,9 @@ defmodule T3.RPC do
         end
     end
   end
+
+  def handle_info({:DOWN, monitor, :process, _, _}, %{scope: monitor} = state),
+    do: {:stop, :normal, state}
 
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
     state.pending

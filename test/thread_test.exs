@@ -6,6 +6,36 @@ defmodule T3.ThreadTest do
   @launch Map.merge(@ids, %{"projectId" => "project-1", "status" => "queued", "link" => "link"})
   @waiting Map.merge(@ids, %{"timedOut" => true, "status" => "running"})
 
+  test "hosted routes encode each raw segment and enforce an explicit origin" do
+    path = "/threads/env%2F1/thread%3Aa%2Fb%253A%2E%21%20%C3%A9"
+    assert T3.Thread.path("env/1", "thread:a/b%3A.! é") == path
+
+    assert T3.Thread.hosted_url("https://t3.example/", "env/1", "thread:a/b%3A.! é") ==
+             "https://t3.example" <> path
+
+    assert T3.Thread.hosted_url("http://[::1]:3773", "e", "a-_") ==
+             "http://[::1]:3773/threads/e/a-_"
+
+    for id <- [nil, "", "  ", <<255>>, "..", ".", "a\nb"] do
+      assert_raise ArgumentError, fn -> T3.Thread.path(id, "t") end
+      assert_raise ArgumentError, fn -> T3.Thread.path("e", id) end
+    end
+
+    for origin <- [
+          "http://t3.example",
+          "https://token@host",
+          "https://h/?x",
+          "https://h/p",
+          "https://h/#x",
+          "https://h:70000",
+          "https://h:invalid",
+          "https://h%2Fother",
+          "https://bad host"
+        ] do
+      assert_raise ArgumentError, fn -> T3.Thread.hosted_url(origin, "e", "t") end
+    end
+  end
+
   test "native links retain literal slashes and percent escapes in thread IDs" do
     assert T3.Thread.url("env-1", "thread:a/b%3A1") == "t3-thread://v2/env-1/thread:a/b%3A1"
 

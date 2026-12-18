@@ -132,6 +132,32 @@ the caller owns its lifetime and must use `T3.LocalAuth.revoke/2` with the same
 CLI/data-directory options. For a service, the supervised provider is preferred.
 No runtime dependency on Python, a shell script or an OAuth callback is needed.
 
+## One-shot local RPC
+
+For an occasional local read, 0.6.3 can issue a fresh native session,
+connect, run a callback and then close and revoke the owned session.
+
+```elixir
+opts = [base_url: "http://127.0.0.1:3773", connect_timeout: 5_000]
+
+T3.LocalAuth.with_rpc(opts, fn rpc ->
+  T3.Thread.projection(rpc, thread_id, timeout: 5_000)
+end)
+```
+
+The default scope is `orchestration:read` and the default TTL is one
+minute. Use `:base_dir` if the server uses a separate data directory.
+Loopback HTTP and HTTPS origins become WS and WSS connections respectively.
+The connection is scoped to the callback. Use a supervised provider for
+long-lived subscriptions. Do not return a live subscription from this call.
+
+Setup failures return an error tuple. Cleanup preserves the callback's
+result, exception, throw or catchable exit. Monitor
+`[:t3, :local_auth, :cleanup]` for failures with measurement `count: 1`
+and metadata `stage: :close` or `stage: :revoke`, `outcome: :error`.
+Treat a failed revocation as an outstanding credential until expiry.
+Process kills or VM failures can prevent cleanup. Keep the TTL short.
+
 ## Remote and multi-tenant services
 
 The supported remote path is an environment credential issued for the target

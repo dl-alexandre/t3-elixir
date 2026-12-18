@@ -6,6 +6,26 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Board buffering and native commands (0.6.3)
+
+All 211 tests passed on macOS with Elixir 1.20.5 and OTP 29.1.2, including
+six live tests against a disposable server. The 205 offline tests also
+passed locally on Elixir 1.18.4 with OTP 27 and Elixir 1.19.4 with OTP 28.
+
+A local comparison replayed 50,000 synthetic inputs in 1,000 batches across
+four hosts. The 0.6.1 board, both 0.6.3 board paths, buffered reduction and
+a mirror built from reported changes agreed after each batch, including
+ordering metadata. Compaction retained 33,962 events in this workload.
+Run `mix run bench/board_changes.exs` for a separate best-case burst of
+consecutive edits. Savings depend on the mix and order of events.
+
+On an isolated T3 Code 0.1.16 server, a second launch with the same command
+and thread IDs resumed the existing thread. Duplicate settlement and
+deferred dispatch each returned the sequence from the first call. A stale
+run guard and a write with read-only credentials were rejected. These
+observations apply to the tested inputs and server version. Consumers
+must reconcile ambiguous writes before considering a retry.
+
 ## Request handling and board mirrors (0.6.1)
 
 On 2026-12-17, all 190 tests passed on macOS with Elixir 1.20.5 and OTP

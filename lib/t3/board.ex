@@ -20,19 +20,45 @@ defmodule T3.Board do
   work without restoring T3's projection format first. Timestamps and statuses
   are wire strings. Snippets collapse whitespace and default to 160 graphemes.
   """
-  alias T3.Board.Thread
+  alias T3.Board.{Policy, Thread}
   alias T3.Shell.Event
   @type key :: {term(), String.t()}
   @type rows :: %{optional(key()) => Thread.t()}
   @type input :: map() | [map()] | [T3.Shell.change()]
   @type change :: {:put, key(), Thread.t()} | {:delete, key()}
+  @type option ::
+          {:host, term()}
+          | {:snippet_length, non_neg_integer()}
+          | {:message_roles, :all | [String.t()]}
+          | {:provider_turns, boolean()}
+          | {:run_selection, :all | :latest}
+          | {:activity_timestamp, :latest | :completed_or_requested}
+
+  @doc """
+  Compact adjacent complete message edits for final board reduction.
+  IDs, roles and creation times must match. Equal update times favor the
+  later arrival. Sparse edits and non-message items preserve order.
+  Use the original stream for ACKs, cursors, signals and event history.
+  """
+  @spec compact(list()) :: list()
+  defdelegate compact(values), to: T3.Board.Buffer
 
   @doc """
   Fold a chunk, shell snapshot, thread projection or ordered list of
   changes from `T3.Shell.apply_with_changes/2` into a board cache.
   Apply either the raw shell items or their changes once per host.
+
+  Keep options fixed for a cache. Rebuild from a snapshot to change them.
+
+  * `:message_roles` defaults to `:all`. Pass a list such as `["assistant"]`
+    to ignore other messages. A shell snapshot offers only its latest preview.
+  * `:provider_turns` defaults to true. Set false to ignore provider activity.
+  * `:run_selection` defaults to `:all` for activity. `:latest` uses only the
+    selected run, excluding provider turns whose run is unspecified.
+  * `:activity_timestamp` defaults to `:latest` across activity timestamps.
+    `:completed_or_requested` uses completion with request time as fallback.
   """
-  @spec apply(rows(), input(), keyword()) :: rows()
+  @spec apply(rows(), input(), [option()]) :: rows()
   def apply(rows, values, opts \\ []) when is_map(rows) do
     {rows, _} = fold(rows, values, opts, nil)
     rows
@@ -49,7 +75,7 @@ defmodule T3.Board do
   All input events are processed in order. The changes describe the net effect
   of this call. Use the original stream for intermediate transitions and cursors.
   """
-  @spec apply_with_changes(rows(), input(), keyword()) :: {rows(), [change()]}
+  @spec apply_with_changes(rows(), input(), [option()]) :: {rows(), [change()]}
   def apply_with_changes(rows, values, opts) when is_map(rows) do
     {updated, touched} = fold(rows, values, opts, MapSet.new())
     {updated, changes(rows, updated, touched)}
@@ -77,12 +103,15 @@ defmodule T3.Board do
 
   defp fold(rows, values, opts, touched) do
     host = Keyword.fetch!(opts, :host)
+    opts = Policy.new(opts)
     Enum.reduce(List.wrap(values), {rows, touched}, &apply_item(&2, &1, host, opts))
   end
 
   @doc "Return `{:upsert, row}` / `{:delete, thread_id}` operations for wire items."
+  @spec normalize(input(), [option()]) :: [{:upsert, Thread.t()} | {:delete, String.t()}]
   def normalize(values, opts \\ []) do
     host = Keyword.fetch!(opts, :host)
+    opts = Policy.new(opts)
 
     Enum.flat_map(List.wrap(values), fn item ->
       item
@@ -113,7 +142,7 @@ defmodule T3.Board do
       {:upsert, %{thread_id: id} = patch}, {rows, touched} ->
         key = {host, id}
         existing = Map.get(rows, key, %Thread{thread_id: id, host: host})
-        {Map.put(rows, key, merge_patch(existing, patch)), touch(touched, key)}
+        {Map.put(rows, key, merge_patch(existing, patch, opts)), touch(touched, key)}
     end)
   end
 
@@ -156,12 +185,20 @@ defmodule T3.Board do
 
       {:upsert, patch} ->
         runs = Map.get(projection, "runs", [])
-        newest_run = Enum.max_by(runs, &Map.get(&1, "ordinal", 0), fn -> %{} end)
+        newest_run = newest_run(runs, opts)
 
-        message =
-          Enum.max_by(Map.get(projection, "messages", []), &message_order/1, fn -> %{} end)
+        messages = Map.get(projection, "messages", [])
 
-        times = Enum.map(runs ++ Map.get(projection, "providerTurns", []), &turn_time/1)
+        eligible =
+          if opts.roles == :all,
+            do: messages,
+            else: Enum.filter(messages, &Policy.include_message?(opts, &1))
+
+        message = Enum.max_by(eligible, &message_order/1, fn -> %{} end)
+
+        runs = if opts.latest, do: [newest_run], else: runs
+        turns = if opts.turns, do: Map.get(projection, "providerTurns", []), else: []
+        times = Enum.map(runs ++ turns, &turn_time(&1, opts))
 
         patch =
           patch
@@ -200,15 +237,30 @@ defmodule T3.Board do
 
         # Keep each timestamp so clearing one can reveal the next latest.
         changed = Map.take(thread, @shell_times)
-        times = Map.merge(Map.get(old, :shell_times, %{}), changed)
+        reset = opts.latest and run.id != get_in(old, [:run, :id])
+        prior = if reset, do: %{}, else: Map.get(old, :shell_times, %{})
+        times = Map.merge(prior, changed)
 
         last_turn =
-          if map_size(changed) == 0, do: previous.last_turn_at, else: latest(Map.values(times))
+          cond do
+            not reset and map_size(changed) == 0 -> previous.last_turn_at
+            opts.completed -> times["latestRunCompletedAt"] || times["latestRunRequestedAt"]
+            opts.latest -> latest(Map.values(Map.delete(times, "activityRunStartedAt")))
+            true -> latest(Map.values(times))
+          end
 
         {message, preview} =
           case Map.fetch(thread, "latestVisibleMessage") do
-            {:ok, value} -> {message_meta(value || %{}), snippet(value["text"], opts)}
-            :error -> {Map.get(old, :message, message_meta(%{})), previous.last_message_snippet}
+            {:ok, nil} ->
+              {message_meta(%{}), nil}
+
+            {:ok, value} ->
+              if Policy.include_message?(opts, value),
+                do: {message_meta(value), snippet(value["text"], opts)},
+                else: previous_message(previous)
+
+            :error ->
+              previous_message(previous)
           end
 
         patch =
@@ -225,6 +277,9 @@ defmodule T3.Board do
   end
 
   defp shell_row(_, _, _), do: []
+
+  defp previous_message(previous),
+    do: {Map.get(previous.__meta__, :message, message_meta(%{})), previous.last_message_snippet}
 
   defp shell_run(thread, previous) do
     old = Map.get(previous.__meta__, :run, %{})
@@ -277,31 +332,39 @@ defmodule T3.Board do
     end
   end
 
-  defp event(%{"type" => type, "threadId" => id, "payload" => payload}, _opts)
+  defp event(%{"type" => type, "threadId" => id, "payload" => payload}, opts)
        when type in ["run.created", "run.updated"] do
     [
       {:upsert,
        %{
          thread_id: id,
          state: payload["status"],
-         last_turn_at: turn_time(payload),
+         last_turn_at: turn_time(payload, opts),
          __meta__: %{run: run_meta(payload)}
        }}
     ]
   end
 
-  defp event(%{"type" => "provider-turn.updated", "threadId" => id, "payload" => payload}, _opts),
-    do: [{:upsert, %{thread_id: id, last_turn_at: turn_time(payload)}}]
+  defp event(
+         %{"type" => "provider-turn.updated", "threadId" => id, "payload" => payload},
+         %{turns: true} = opts
+       ),
+       do: [{:upsert, %{thread_id: id, last_turn_at: turn_time(payload, opts)}}]
 
-  defp event(%{"type" => "message.updated", "threadId" => id, "payload" => payload}, opts),
-    do: [
-      {:upsert,
-       %{
-         thread_id: id,
-         last_message_snippet: snippet(payload["text"], opts),
-         __meta__: %{message: message_meta(payload)}
-       }}
-    ]
+  defp event(%{"type" => "message.updated", "threadId" => id, "payload" => payload}, opts) do
+    if Policy.include_message?(opts, payload) do
+      [
+        {:upsert,
+         %{
+           thread_id: id,
+           last_message_snippet: snippet(payload["text"], opts),
+           __meta__: %{message: message_meta(payload)}
+         }}
+      ]
+    else
+      []
+    end
+  end
 
   defp event(_, _opts), do: []
 
@@ -311,10 +374,22 @@ defmodule T3.Board do
     text
     |> String.replace(~r/\s+/u, " ")
     |> String.trim()
-    |> String.slice(0, Keyword.get(opts, :snippet_length, 160))
+    |> String.slice(0, opts.snippet_length)
   end
 
-  defp turn_time(value),
+  defp newest_run([], _), do: %{}
+
+  defp newest_run([head | rest], %{latest: true}) do
+    Enum.reduce(rest, head, fn run, prior ->
+      if newer_run?(run_meta(run), run_meta(prior)), do: run, else: prior
+    end)
+  end
+
+  defp newest_run(runs, _), do: Enum.max_by(runs, &Map.get(&1, "ordinal", 0))
+
+  defp turn_time(value, %{completed: true}), do: value["completedAt"] || value["requestedAt"]
+
+  defp turn_time(value, _),
     do: latest(Enum.map(~w(requestedAt workStartedAt startedAt completedAt), &value[&1]))
 
   defp run_meta(run),
@@ -330,7 +405,7 @@ defmodule T3.Board do
 
   defp message_order(message), do: {timestamp_key(message["createdAt"]), message["id"] || ""}
 
-  defp merge_patch(existing, patch) do
+  defp merge_patch(existing, patch, opts) do
     {replace?, patch} = Map.pop(patch, :__replace__, false)
 
     if replace? do
@@ -341,6 +416,7 @@ defmodule T3.Board do
 
       {patch, candidate} =
         if Map.has_key?(candidate, :run) and not newer_run?(candidate.run, Map.get(old, :run)) do
+          patch = if opts.latest, do: Map.delete(patch, :last_turn_at), else: patch
           {Map.delete(patch, :state), Map.delete(candidate, :run)}
         else
           {patch, candidate}
@@ -369,9 +445,11 @@ defmodule T3.Board do
         end
 
       patch =
-        if Map.has_key?(patch, :last_turn_at),
-          do: Map.update!(patch, :last_turn_at, &latest([&1, existing.last_turn_at])),
-          else: patch
+        cond do
+          not Map.has_key?(patch, :last_turn_at) -> patch
+          opts.latest and get_in(old, [:run, :id]) != get_in(candidate, [:run, :id]) -> patch
+          true -> Map.update!(patch, :last_turn_at, &latest([&1, existing.last_turn_at]))
+        end
 
       struct(existing, Map.put(patch, :__meta__, meta))
     end

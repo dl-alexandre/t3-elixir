@@ -251,6 +251,30 @@ Keep the application's checks for stale poll results before acting on
 successes, missing threads or timeouts. The board still owns its fallback
 schedule, buffering, host selection and per-thread supervision policy.
 
+With 0.6.3, replace any last-arrival-per-message map with the
+[bounded board buffer](BOARD_EVENTS.md#buffer-thread-updates). Keep flush
+timing in the application. Drain or reconcile pending data before switching
+generations. Use `T3.RPC.Stream.signals(values)` on the original chunk for
+zero-based positions of `:thread_snapshot`, `:shell_snapshot`,
+`:project_enrichment`, `:snapshot_required` and `:synchronized`. Reset
+readiness on reconnect. A replay can synchronize with no snapshot and
+neither event guarantees coverage of threads outside the requested filters.
+
+Replace manual thread field trimming with a board view after each merge.
+
+```elixir
+{merged, changes} = T3.Shell.apply_with_changes(shell, event)
+rows = T3.Board.apply(rows, changes, host: host)
+shell = T3.Shell.compact(merged, :board)
+```
+
+This view preserves all project records, cursor and readiness state, nested
+request and task data including `awaited`, run identifiers, model options
+and lineage. Reuse it for subsequent sparse merges when only the board and
+SDK interpretation helpers consume those rows. The view drops other thread
+fields. Keep a full catalog for general-purpose mirrors and durable replay.
+Compaction does not redact sensitive data.
+
 ## Supervise threads across hosts
 
 Starting in 0.5.1, keep the shell reader for discovery and replace each
@@ -326,6 +350,15 @@ projection is more expensive than a shell row; subscribe only to threads whose
 detail your board needs. See [actual payload shapes](BOARD_EVENTS.md).
 
 ## Recovery and credentials
+
+Measure slow startup with `[:t3, :rpc, :reader, :timing]`. Convert
+`measurements.duration` using `System.convert_time_unit/3` from `:native`.
+The `:credentials` stage includes the entire connect callback, including any
+CLI work. `:connect` covers the socket handshake and `:establish` includes
+optional catch-up reads and subscription setup. `:synchronize` runs from
+setup to the first accepted and acknowledged marker, or a reconnect. A slow
+consumer adds to that duration. Metadata contains only stage, stream category
+and outcome. A synchronous credential callback can still delay status calls.
 
 A disconnect, stream completion, or failed health read closes the old connection
 and re-creates all configured subscriptions with exponential backoff and jitter.

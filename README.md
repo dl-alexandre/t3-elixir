@@ -64,6 +64,14 @@ when another cache needs just the final rows and deletions for a batch.
 You can also [link to a thread](docs/THREADS.md#link-to-a-thread) from a
 catalog row without opening an MCP session.
 
+In 0.6.3, [buffer thread updates](docs/BOARD_EVENTS.md#buffer-thread-updates)
+without losing a newer edit when an older edit arrives late. See the
+[board options](docs/BOARD_EVENTS.md#choose-board-fields) and
+[smaller shell view](docs/BOARD_READER.md#migrate-fleet-board).
+For a single read, use [scoped local access](docs/AUTHENTICATION.md#one-shot-local-rpc).
+For explicit writes on an existing native connection, see
+[native thread commands](docs/THREADS.md#native-thread-commands).
+
 ## Launch and follow a run
 
 Starting in 0.5.0, you can launch a thread and wait for its outcome. Choose a

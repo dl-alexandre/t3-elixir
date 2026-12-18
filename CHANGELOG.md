@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.3 — Unreleased
+
+- Preserve board ordering across chunks with `T3.Board.compact/1` and
+  `T3.Board.Buffer`. Admission reports full buffers and oversized chunks
+  explicitly. Inspect original stream boundaries with `T3.RPC.Stream.signals/1`.
+- Filter message roles, provider turns, runs and activity timestamps with
+  opt-in board options. Keep a smaller shell view with `T3.Shell.compact/2`.
+- Open a one-shot local connection with `T3.LocalAuth.with_rpc/2`. Observe
+  cleanup failures and separate reader timings for credential acquisition,
+  connection, subscription setup and synchronization.
+- Launch, dispatch and settle through `T3.RPC.Thread` with caller-owned IDs
+  and no automatic retries. Readers reject the two native command endpoints
+  as subscription, catch-up and health check methods.
+- Build hosted thread links with `T3.Thread.path/2` and
+  `T3.Thread.hosted_url/3`. Native links keep their existing encoding.
+
 ## 0.6.1 — 2026-12-17
 
 - A positive request count after an earlier clear now reports pending work.

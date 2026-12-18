@@ -106,6 +106,8 @@ defmodule T3.ReaderFixture.Plug do
   import Plug.Conn
   def init(opts), do: opts
 
+  def call(%{request_path: "/denied"} = conn, _opts), do: send_resp(conn, 401, "private")
+
   def call(conn, opts) do
     conn |> upgrade_adapter(:websocket, {T3.ReaderFixture.Socket, opts[:owner], []}) |> halt()
   end
@@ -154,6 +156,113 @@ defmodule T3.RPC.ReaderTest do
       send(owner, {:stream, event})
       :ok
     end
+  end
+
+  test "times credential delay, connection, setup and the first accepted replay marker", %{
+    url: url
+  } do
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:t3, :rpc, :reader, :timing],
+        &T3.TelemetryTestHandler.timing/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+    owner = self()
+
+    spec =
+      T3.Shell.subscription_spec(
+        connect: fn ->
+          Process.sleep(12)
+          {:ok, [url: url, token: "private"]}
+        end,
+        on_event: fn
+          {:chunk, _, [%{"kind" => "synchronized"}]} ->
+            send(owner, :marker)
+
+            receive do
+              :accept -> :ok
+            end
+
+          _ ->
+            :ok
+        end,
+        key: "private",
+        resume: true,
+        load_cursor: fn _ -> 12 end
+      )
+
+    reader = start_supervised!(spec)
+
+    assert_receive {:reader_wire, socket, %{"id" => id, "payload" => %{"afterSequence" => 12}}},
+                   1000
+
+    assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack", "requestId" => ^id}}
+
+    for {stage, stream} <- [credentials: :connection, connect: :connection, establish: :shell] do
+      assert_receive {:timing, ^reader, %{duration: duration}, meta}
+      assert meta == %{stage: stage, stream: stream, outcome: :ok}
+
+      if stage == :credentials,
+        do: assert(System.convert_time_unit(duration, :native, :millisecond) >= 10)
+    end
+
+    for attempt <- 1..2 do
+      send(socket, {:chunk, id, [%{"kind" => "synchronized"}]})
+      assert_receive :marker
+      refute_received {:timing, ^reader, _, _}
+      send(reader, :accept)
+      assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+
+      if attempt == 1 do
+        assert_receive {:timing, ^reader, _, %{stage: :synchronize, stream: :shell, outcome: :ok}}
+      end
+    end
+
+    refute_receive {:timing, ^reader, _, _}
+  end
+
+  test "reports failed connections without the endpoint or reason", %{url: url} do
+    ref = make_ref()
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:t3, :rpc, :reader, :timing],
+        &T3.TelemetryTestHandler.timing/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    spec =
+      T3.Shell.subscription_spec(
+        connect: fn -> {:ok, [url: String.replace(url, "/ws", "/denied"), token: "private"]} end,
+        on_event: forward_events(),
+        max_reconnects: 0
+      )
+
+    reader = start_supervised!(spec)
+    assert_receive {:timing, ^reader, _, %{stage: :connect} = metadata}
+    assert metadata == %{stage: :connect, stream: :connection, outcome: :error}
+  end
+
+  test "readers reject native writes on every automatic replay path", %{url: url} do
+    for method <- ["orchestration.launchThread", "orchestration.dispatchCommand"],
+        path <- [
+          [streams: [%{key: :bad, method: method}]],
+          [streams: [%{key: :bad, method: "watch", catch_up: {method, %{}}}]],
+          [health_check: {method, %{}}]
+        ] do
+      config = Keyword.merge(opts(url, self()), path)
+      assert {:error, %T3.Error{kind: :configuration}} = GenServer.start(T3.RPC.Reader, config)
+    end
+
+    refute_received :credential_requested
   end
 
   test "shell readers request a fresh snapshot on every connection and ACK after delivery", %{
@@ -384,6 +493,68 @@ defmodule T3.RPC.ReaderTest do
         ] do
       assert_raise ArgumentError, fn -> T3.Shell.subscription_spec(opts ++ extra) end
     end
+  end
+
+  test "the original chunk advances the cursor even when compaction drops the last sequence", %{
+    url: url
+  } do
+    owner = self()
+
+    reader =
+      start_supervised!(
+        T3.Thread.subscription_spec("t",
+          connect: fn -> {:ok, [url: url]} end,
+          on_event: fn
+            {:chunk, "t", [%{"sequence" => 7} | _] = values} ->
+              {:ok, buffer} = T3.Board.Buffer.put(T3.Board.Buffer.new(max_items: 1), values)
+              send(owner, {:admit, T3.Board.Buffer.values(buffer)})
+
+              receive do
+                :consumed -> :ok
+              end
+
+            _ ->
+              :ok
+          end,
+          save_cursor: fn "t", seq ->
+            send(owner, {:saved, seq})
+            :ok
+          end
+        )
+      )
+
+    assert_receive {:reader_wire, socket, %{"_tag" => "Request", "id" => id}}
+
+    for _ <- 1..3,
+        do: assert_receive({:reader_wire, ^socket, %{"_tag" => "Ack", "requestId" => ^id}})
+
+    edits =
+      for {seq, text, updated} <- [{7, "newer", "10:02"}, {8, "older", "10:01"}] do
+        %{
+          "kind" => "event",
+          "sequence" => seq,
+          "event" => %{
+            "type" => "message.updated",
+            "threadId" => "t",
+            "payload" => %{
+              "id" => "m",
+              "role" => "assistant",
+              "text" => text,
+              "createdAt" => "2026-01-01T10:00:00Z",
+              "updatedAt" => "2026-01-01T#{updated}:00Z"
+            }
+          }
+        }
+      end
+
+    send(socket, {:chunk, id, edits})
+    assert_receive {:admit, [%{"sequence" => 7}]}
+    refute_received {:saved, 8}
+    refute_received {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+    send(reader, :consumed)
+    assert_receive {:saved, 8}
+    assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack", "requestId" => ^id}}
+    assert T3.RPC.Reader.cursors(reader) == %{"t" => 8}
   end
 
   test "a supervisor can follow a thread by ID and resume after disconnect", %{url: url} do

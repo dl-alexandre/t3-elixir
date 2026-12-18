@@ -65,6 +65,94 @@ the caches after a reset. Use `apply/3` when you only need the cache.
 Use the original stream to observe intermediate transitions or to advance
 a cursor. An empty change list can still correspond to a consumed chunk.
 
+## Buffer thread updates
+
+Use one buffer per environment, subscription and connection generation.
+For final board state, `T3.Board.compact/1` can combine adjacent complete
+edits with the same thread, message, role and creation time. An edit at
+10:02 survives a later arrival stamped 10:01. Equal instants favor the
+later arrival. Different creation times can change which message wins
+against an existing row, so both events stay in order. Other events,
+snapshots and markers separate groups of edits.
+
+`T3.Board.Buffer` applies this rule across chunks. The example handles
+overflow synchronously. The caller decides when to flush a partial batch.
+
+```elixir
+alias T3.Board.Buffer
+
+empty = Buffer.new(max_items: 512, max_bytes: 4_194_304)
+flush = fn rows, pending ->
+  T3.Board.apply(rows, Buffer.values(pending), host: host)
+end
+
+accept = fn rows, pending, chunk ->
+  case Buffer.put(pending, chunk) do
+    {:ok, next} ->
+      {rows, next}
+
+    {:error, :full} ->
+      rows = flush.(rows, pending)
+      {:ok, next} = Buffer.put(empty, chunk)
+      {rows, next}
+
+    {:error, :too_large} ->
+      rows = flush.(rows, pending)
+      {T3.Board.apply(rows, chunk, host: host), empty}
+  end
+end
+
+{rows, pending} = accept.(rows, empty, chunk)
+{rows, pending} = accept.(rows, pending, next_chunk)
+rows = flush.(rows, pending)
+```
+
+Admission covers a whole chunk. A rejected chunk leaves the old value
+intact. Limits apply to retained items and the sum of their external
+encoding sizes, measured by `:erlang.external_size/1`. Allow extra memory
+for the incoming chunk, heap overhead and shared binaries.
+
+Use the **original chunks** for signals, checkpoints and event history.
+The reader saves a cursor when enabled and ACKs after the callback returns
+`:ok`. Accepting into RAM can lose work on a crash. For durable processing,
+store the work and matching checkpoint before returning success. Return
+`{:error, :busy}` only before consuming any of the chunk. Repeatedly
+deferring an oversized chunk would stall the subscription.
+
+## Choose board fields
+
+Use the same options for every update to a cache and rebuild when they
+change. Both board reducers and `normalize/2` accept the same options.
+
+```elixir
+opts = [
+  host: host,
+  message_roles: ["assistant"],
+  provider_turns: false,
+  run_selection: :latest,
+  activity_timestamp: :completed_or_requested
+]
+rows = T3.Board.apply(%{}, projection, opts)
+{rows, changes} = T3.Board.apply_with_changes(rows, events, opts)
+```
+
+Defaults include every message role, every run and provider turns, and
+select the latest available activity timestamp. A late update to an older
+run can advance activity while leaving the selected state alone.
+
+- `message_roles` chooses the newest eligible preview. Shell rows carry only
+  one preview. An excluded message preserves a previous eligible preview
+  on a delta. An explicit null clears it. A fresh snapshot cannot recover
+  earlier eligible messages. Read a thread projection for more history.
+- `provider_turns: false` excludes provider turns from activity.
+- `run_selection: :latest` compares run ordinals, falling back to request
+  times when necessary. A new run replaces the old activity, even if this
+  moves time backwards. Provider turns carry no direct run ID, so latest-only
+  selection also excludes them. Message selection remains independent.
+- `activity_timestamp: :completed_or_requested` uses each eligible record's
+  completion time or its request time. A record with neither contributes
+  no time. Shell summaries can supply only the timestamps they contain.
+
 ## Live read-only probe
 
 On 2026-11-05, an installed local T3 Code 0.1.1 server returned the following

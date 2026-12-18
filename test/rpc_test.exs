@@ -49,6 +49,7 @@ defmodule T3.RPCFixture.Socket do
     end
   end
 
+  def handle_info(:disconnect, state), do: {:stop, :normal, state}
   def handle_info({:push, value}, state), do: push(state, value)
 
   # Send `count` chunks without waiting for any Ack, like the live T3 server does
@@ -266,6 +267,201 @@ defmodule T3.RPCTest do
       assert_receive {:rpc_frame, _, %{"_tag" => "Interrupt", "requestId" => ^id}}
       assert {:ok, 1} = RPC.call(pid, "echo", 1)
     end
+  end
+
+  describe "native thread writes" do
+    alias T3.RPC.Thread
+
+    @launch [
+      command_id: "launch",
+      project_id: "p",
+      thread_id: "t",
+      title: "Fixture",
+      model_selection: %{"instanceId" => "local", "model" => "example"},
+      runtime_mode: "approval-required",
+      interaction_mode: "default",
+      workspace_strategy: %{"type" => "root"},
+      reuse_existing_thread: false,
+      initial_message: %{"messageId" => "intro", "text" => "private", "attachments" => []}
+    ]
+    @dispatch [
+      command_id: "send",
+      message_id: "m",
+      created_by: "agent",
+      creation_source: "server",
+      mode: {:steer_active, "r"}
+    ]
+
+    test "launch retains IDs and validates both target identities and optional sequence", %{
+      url: url
+    } do
+      pid = rpc(url)
+      invoke = fn -> Thread.launch(pid, @launch) end
+
+      reply = %{
+        "threadId" => "t",
+        "projection" => %{"thread" => %{"id" => "t", "projectId" => "p"}},
+        "resumed" => false
+      }
+
+      for good <- [reply, Map.merge(reply, %{"sequence" => 0, "resumed" => true})] do
+        {payload, {:ok, ^good}} = command_reply(invoke, "orchestration.launchThread", good)
+        assert payload["threadId"] == "t"
+        assert payload["projectId"] == "p"
+        assert payload["initialMessage"] == @launch[:initial_message]
+        assert payload["commandId"] == "launch"
+        assert payload["reuseExistingThread"] == false
+      end
+
+      for bad <- [
+            Map.put(reply, "threadId", "other"),
+            Map.put(reply, "sequence", -1),
+            put_in(reply, ["projection", "thread", "id"], "other"),
+            put_in(reply, ["projection", "thread", "projectId"], "other"),
+            Map.delete(reply, "resumed"),
+            %{"secret" => "private"}
+          ] do
+        {_, {:error, %Error{kind: :protocol, code: :outcome_unknown, details: ^bad} = error}} =
+          command_reply(invoke, "orchestration.launchThread", bad)
+
+        refute inspect(error) =~ "private"
+      end
+    end
+
+    test "dispatch preserves caller IDs and run guards across explicit repeats", %{url: url} do
+      pid = rpc(url)
+
+      for mode <- [
+            :start_immediately,
+            :defer_start,
+            :queue_after_active,
+            {:restart_active, "r"},
+            {:steer_active, "r"}
+          ] do
+        opts = Keyword.put(@dispatch, :mode, mode)
+        invoke = fn -> Thread.dispatch(pid, "t", "hello", opts) end
+
+        expected =
+          case mode do
+            {type, id} -> %{"type" => Atom.to_string(type), "targetRunId" => id}
+            other -> %{"type" => Atom.to_string(other)}
+          end
+
+        for _ <- 1..2 do
+          {payload, {:ok, %{"sequence" => 8}}} =
+            command_reply(invoke, "orchestration.dispatchCommand", %{"sequence" => 8})
+
+          assert payload == %{
+                   "type" => "message.dispatch",
+                   "threadId" => "t",
+                   "commandId" => "send",
+                   "messageId" => "m",
+                   "text" => "hello",
+                   "attachments" => [],
+                   "createdBy" => "agent",
+                   "creationSource" => "server",
+                   "dispatchMode" => expected
+                 }
+        end
+      end
+    end
+
+    test "settle preserves stale target and permission failures, rejects malformed successes", %{
+      url: url
+    } do
+      pid = rpc(url)
+
+      invoke = fn ->
+        Thread.settle(pid, "t", command_id: "settle", expected_latest_run_id: "run")
+      end
+
+      {payload, {:ok, %{"sequence" => 0}}} =
+        command_reply(invoke, "orchestration.dispatchCommand", %{"sequence" => 0})
+
+      assert payload == %{
+               "type" => "thread.settle",
+               "threadId" => "t",
+               "expectedLatestRunId" => "run",
+               "commandId" => "settle"
+             }
+
+      for bad <- [%{}, %{"sequence" => nil}, %{"sequence" => -1}, %{"sequence" => 1.1}] do
+        assert {_, {:error, %Error{code: :outcome_unknown}}} =
+                 command_reply(invoke, "orchestration.dispatchCommand", bad)
+      end
+
+      for tag <- ["OrchestrationV2DispatchCommandError", "EnvironmentAuthorizationError"] do
+        cause = [%{"_tag" => "Fail", "error" => %{"_tag" => tag, "message" => "private"}}]
+
+        {_, {:error, %Error{kind: :rpc, details: ^cause} = error}} =
+          command_reply(invoke, "orchestration.dispatchCommand", {:failure, cause})
+
+        refute inspect(error) =~ "private"
+      end
+    end
+
+    test "configuration errors never reach the wire", %{url: url} do
+      pid = rpc(url)
+
+      for invalid <- [
+            [],
+            Keyword.delete(@launch, :command_id),
+            Keyword.put(@launch, :project_id, " "),
+            Keyword.put(@launch, :initial_message, %{"text" => "private"}),
+            Keyword.put(@launch, :thread_id, nil),
+            Keyword.put(@launch, :runtime_mode, "unsafe"),
+            [command_id: "extra"] ++ @launch
+          ] do
+        assert {:error, %Error{code: :invalid_command}} = Thread.launch(pid, invalid)
+      end
+
+      for mode <- [:steer_active, {:restart_active, ""}, {:defer_start, "r"}, :unknown] do
+        assert {:error, %Error{code: :invalid_command}} =
+                 Thread.dispatch(pid, "t", "private", Keyword.put(@dispatch, :mode, mode))
+      end
+
+      assert {:error, %Error{kind: :configuration}} =
+               Thread.settle(pid, "t", command_id: "c", expected_latest_run_id: nil)
+
+      assert {:error, %Error{kind: :configuration}} = Thread.settle(pid, "", command_id: "c")
+      refute_receive {:rpc_frame, _, %{"_tag" => "Request"}}
+    end
+
+    test "timeout and disconnect after send never replay a write", %{url: url} do
+      pid = rpc(url)
+
+      assert {:error,
+              %Error{kind: :timeout, code: :outcome_unknown, details: %Error{kind: :timeout}}} =
+               Thread.dispatch(pid, "t", "hello", [timeout: 20] ++ @dispatch)
+
+      assert_receive {:rpc_frame, _,
+                      %{"_tag" => "Request", "payload" => %{"commandId" => "send"}}}
+
+      task = Task.async(fn -> Thread.settle(pid, "t", command_id: "settle") end)
+
+      assert_receive {:rpc_frame, socket,
+                      %{"_tag" => "Request", "payload" => %{"commandId" => "settle"}}}
+
+      send(socket, :disconnect)
+      assert {:error, %Error{code: :outcome_unknown}} = Task.await(task)
+      refute_receive {:rpc_frame, _, %{"_tag" => "Request"}}
+    end
+  end
+
+  defp command_reply(fun, method, result) do
+    task = Task.async(fun)
+
+    assert_receive {:rpc_frame, socket, %{"tag" => ^method, "id" => id, "payload" => payload}},
+                   1_000
+
+    exit =
+      case result do
+        {:failure, cause} -> %{"_tag" => "Failure", "cause" => cause}
+        value -> %{"_tag" => "Success", "value" => value}
+      end
+
+    send(socket, {:push, %{"_tag" => "Exit", "requestId" => id, "exit" => exit}})
+    {payload, Task.await(task)}
   end
 
   defp projection_reply(pid, exit) do

@@ -7,6 +7,67 @@ defmodule T3.ShellTest do
   @external_resource @fixture
   @items @fixture |> File.read!() |> JSON.decode!()
 
+  test "board compaction preserves future sparse merges, readiness and thread facts at every prefix" do
+    [snapshot, marker, enrichment, rename | tail] = @items
+    patch = fn fields -> %{"kind" => "thread.updated", "thread" => Map.put(fields, "id", "t")} end
+    task = %{"taskId" => "pull-request-watch:1", "kind" => "monitor", "awaited" => true}
+
+    held =
+      patch.(%{
+        "pendingBackgroundTasks" => [task],
+        "unused" => "large",
+        "activeRunId" => "r1",
+        "activityRunStatus" => "waiting",
+        "settledOverride" => "active"
+      })
+
+    events = [
+      snapshot,
+      held,
+      marker,
+      {:status, :disconnected},
+      {:status, :connected},
+      enrichment,
+      rename,
+      patch.(%{"pendingRequestCount" => 0}),
+      patch.(%{"latestRunId" => "r2", "pendingRequestCount" => 1}),
+      patch.(%{
+        "pendingRuntimeRequest" => %{"runId" => "r2", "kind" => "user_input", "blocking" => true}
+      }),
+      patch.(%{"activeRunId" => nil, "activityRunStatus" => nil, "status" => "completed"}),
+      patch.(%{
+        "lineage" => nil,
+        "parentThreadId" => "p",
+        "modelSelection" => nil,
+        "providerInstanceId" => "legacy"
+      })
+      | tail
+    ]
+
+    Enum.reduce(events, {Shell.new(), Shell.new(), %{}, %{}}, fn item,
+                                                                 {full, slim, board, mirror} ->
+      {full, changes} = Shell.apply_with_changes(full, item)
+      {slim, compact_changes} = Shell.apply_with_changes(slim, item)
+      slim = Shell.compact(slim, :board)
+      assert slim === Shell.compact(full, :board)
+      board = Board.apply(board, changes, host: :a)
+      mirror = Board.apply(mirror, compact_changes, host: :a)
+      assert mirror === board
+
+      for {id, row} <- full.threads, helper <- [Status, Request, Model, T3.Thread.Lineage] do
+        assert helper.from_shell(slim.threads[id]) === helper.from_shell(row)
+      end
+
+      if item == rename do
+        refute Map.has_key?(slim.threads["t"], "unused")
+        assert Status.from_shell(slim.threads["t"]).completion_held
+        assert slim.threads["t"]["pendingBackgroundTasks"] == [task]
+      end
+
+      {full, slim, board, mirror}
+    end)
+  end
+
   test "reconnect retains the cache, enrichment cannot skip replay, and a marker is independent" do
     [snapshot, marker, enrichment, rename | _] = @items
     live = Shell.apply(Shell.new(), {:chunk, :catalog, [snapshot, marker]})

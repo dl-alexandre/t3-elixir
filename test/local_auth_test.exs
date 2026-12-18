@@ -1,6 +1,20 @@
+defmodule T3.LocalAuthTest.Socket do
+  @behaviour WebSock
+  def init(state), do: {:ok, state}
+  def handle_in(_, state), do: {:ok, state}
+  def handle_info(_, state), do: {:ok, state}
+end
+
 defmodule T3.LocalAuthTest.TicketFixture do
   import Plug.Conn
   def init(opts), do: opts
+
+  def call(%{request_path: "/ws"} = conn, :denied), do: send_resp(conn, 401, "private")
+
+  def call(%{request_path: "/ws"} = conn, owner) do
+    send(owner, {:auth, get_req_header(conn, "authorization")})
+    conn |> upgrade_adapter(:websocket, {T3.LocalAuthTest.Socket, nil, []}) |> halt()
+  end
 
   def call(conn, opts) do
     {owner, expires_at} =
@@ -29,6 +43,7 @@ defmodule T3.LocalAuthTest do
     File.write!(exe, """
     #!/bin/sh
     printf '%s\n' "$*" >> "$FIXTURE_DIR/commands"
+    if [ "$3" = "revoke" ] && [ -f "$FIXTURE_DIR/fail_revoke" ]; then exit 2; fi
     if [ "$3" = "issue" ]; then
       count=0
       if [ -f "$FIXTURE_DIR/count" ]; then read -r count < "$FIXTURE_DIR/count"; fi
@@ -46,6 +61,83 @@ defmodule T3.LocalAuthTest do
     cli = CLI.new(executable: exe, env: [{"FIXTURE_DIR", dir}, {"FIXTURE_EXPIRY", expiry}])
     on_exit(fn -> File.rm_rf!(dir) end)
     %{cli: cli, dir: dir}
+  end
+
+  defp scoped(cli, owner \\ self()) do
+    server =
+      start_supervised!(
+        {Bandit,
+         plug: {T3.LocalAuthTest.TicketFixture, owner},
+         ip: {127, 0, 0, 1},
+         port: 0,
+         startup_log: false}
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    [base_url: "http://127.0.0.1:#{port}", cli: cli]
+  end
+
+  test "rejects remote origins before issuance and revokes after a failed handshake", %{
+    cli: cli,
+    dir: dir
+  } do
+    opts = scoped(cli, :denied)
+    remote = Keyword.put(opts, :base_url, "https://example.com")
+
+    for origin <- ["http://localhost:invalid", "http://127.0.0.1:70000"] do
+      assert {:error, %T3.Error{kind: :configuration}} =
+               LocalAuth.with_rpc(Keyword.put(opts, :base_url, origin), fn _ -> flunk() end)
+    end
+
+    assert {:error, %T3.Error{kind: :configuration}} =
+             LocalAuth.with_rpc(remote, fn _ -> flunk() end)
+
+    refute File.exists?(Path.join(dir, "commands"))
+    assert {:error, %T3.Error{} = error} = LocalAuth.with_rpc(opts, fn _ -> flunk() end)
+    refute inspect(error) =~ "private"
+    assert File.read!(Path.join(dir, "commands")) =~ "auth session revoke session-1"
+  end
+
+  test "scopes RPC lifetime to the callback, even on nonlocal returns", %{cli: cli, dir: dir} do
+    opts = scoped(cli)
+    assert {:ok, pid} = LocalAuth.with_rpc(opts, fn pid -> {:ok, pid} end)
+    assert_receive {:auth, ["Bearer private-token-1"]}
+    refute Process.alive?(pid)
+    assert {:error, :business} = LocalAuth.with_rpc(opts, fn _ -> {:error, :business} end)
+    assert catch_throw(LocalAuth.with_rpc(opts, fn _ -> throw(:original) end)) == :original
+    assert catch_exit(LocalAuth.with_rpc(opts, fn _ -> exit(:original) end)) == :original
+
+    assert {:error, %T3.Error{kind: :configuration}} =
+             LocalAuth.with_rpc([timeout: -1] ++ opts, fn _ -> flunk() end)
+
+    commands = File.read!(Path.join(dir, "commands"))
+    assert commands =~ "--ttl 1m"
+    assert commands =~ "--scope orchestration:read"
+    for i <- 1..5, do: assert(commands =~ "auth session revoke session-#{i}")
+  end
+
+  test "reports both cleanup failures without masking exceptions or leaking data", %{
+    cli: cli,
+    dir: dir
+  } do
+    opts = scoped(cli)
+    event = [:t3, :local_auth, :cleanup]
+    ref = make_ref()
+    :ok = :telemetry.attach(ref, event, &T3.TelemetryTestHandler.handle/4, self())
+    on_exit(fn -> :telemetry.detach(ref) end)
+    File.touch!(Path.join(dir, "fail_revoke"))
+
+    assert_raise RuntimeError, "original", fn ->
+      LocalAuth.with_rpc(opts, fn rpc ->
+        :ok = T3.RPC.close(rpc)
+        raise "original"
+      end)
+    end
+
+    for stage <- [:close, :revoke] do
+      assert_receive {:telemetry_event, ^event, %{count: 1}, metadata}
+      assert metadata == %{stage: stage, outcome: :error}
+    end
   end
 
   test "issues explicit scopes with literal arguments and hides token", %{cli: cli, dir: dir} do

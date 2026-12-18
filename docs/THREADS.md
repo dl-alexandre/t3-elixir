@@ -29,6 +29,79 @@ preserves slashes and existing percent escapes in the thread ID. The SDK
 rejects slashes in environment IDs, blank IDs, whitespace, control characters
 and ambiguous URL delimiters with `ArgumentError`.
 
+For an explicit hosted origin, 0.6.3 adds two helpers.
+
+```elixir
+T3.Thread.path("env-1", "thread:a/b%3A1")
+# "/threads/env-1/thread%3Aa%2Fb%253A1"
+
+T3.Thread.hosted_url("https://app.example", "env-1", "thread:a/b%3A1")
+# "https://app.example/threads/env-1/thread%3Aa%2Fb%253A1"
+```
+
+Both IDs are encoded as individual segments of the
+[hosted T3 route](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/shared/src/threadLinks.ts#L153-L164).
+Provide original IDs. The origin must use HTTPS or loopback HTTP without a
+path prefix, credentials, query or fragment. Application-specific embedded
+views may have their own routes.
+
+## Native thread commands
+
+Use an authorized WebSocket connection with `orchestration:operate`.
+These calls can change project state or start work. Choose the project,
+workspace, provider, permissions and IDs before sending. Persist a distinct
+command ID for each intended operation. Use the same IDs when reconciling
+an operation with the server.
+
+```elixir
+T3.RPC.Thread.launch(rpc,
+  command_id: launch_id,
+  thread_id: thread_id,
+  project_id: project_id,
+  title: "Review changes",
+  model_selection: %{"instanceId" => instance_id, "model" => model},
+  runtime_mode: "approval-required",
+  interaction_mode: "default",
+  workspace_strategy: %{"type" => "root"}
+)
+```
+
+Launch returns the original map with `"threadId"`, `"projection"`,
+`"resumed"` and an optional `"sequence"`. An optional `:initial_message`
+map takes `"messageId"`, `"text"` and `"attachments"`. Use a separate
+dispatch when you need an explicit delivery mode.
+
+```elixir
+T3.RPC.Thread.dispatch(rpc, thread_id, text,
+  command_id: dispatch_id,
+  message_id: message_id,
+  created_by: "user",
+  creation_source: "server",
+  mode: {:steer_active, run_id}
+)
+```
+
+Choose `:defer_start`, `:queue_after_active`, `:start_immediately`,
+`{:steer_active, run_id}` or `{:restart_active, run_id}`. Supply the
+actual actor and source. For explicit settlement, guard against the thread
+receiving a new run while the decision was pending.
+
+```elixir
+T3.RPC.Thread.settle(rpc, thread_id,
+  command_id: settle_id,
+  expected_latest_run_id: run_id
+)
+```
+
+Dispatch and settlement return `{:ok, %{"sequence" => sequence}}`. This
+receipt provides no independent target or run identity. Read the projection
+to verify resulting state. A command is sent at most once per helper call.
+After a timeout, disconnect or invalid reply, a `T3.Error` with
+`code: :outcome_unknown` means execution is uncertain. Reconcile before
+any manual retry. Never use a new ID to resolve uncertainty. Server
+rejections retain their original RPC details, which may be sensitive.
+The existing MCP run helpers and raw RPC methods remain available.
+
 ## Start a run and wait for its outcome
 
 Set `T3_PROJECT_ID` to the ID of a project with a default model. You can

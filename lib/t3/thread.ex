@@ -70,6 +70,36 @@ defmodule T3.Thread do
     "t3-thread://v2/#{environment_id}/#{thread_id}"
   end
 
+  @doc """
+  Build the hosted thread path from two raw IDs. Each ID is one escaped
+  path segment. Supply literal IDs, including any percent signs.
+  """
+  @spec path(String.t(), String.t()) :: String.t()
+  def path(environment_id, thread_id),
+    do: "/threads/" <> segment(environment_id) <> "/" <> segment(thread_id)
+
+  @doc """
+  Build an absolute hosted link for an explicit HTTPS or loopback HTTP origin.
+  Raises `ArgumentError` for invalid origins or IDs. See `url/2` for native links.
+  """
+  @spec hosted_url(String.t(), String.t(), String.t()) :: String.t()
+  def hosted_url(origin, environment_id, thread_id) do
+    unless is_binary(origin) and String.valid?(origin) and
+             match?({:ok, %URI{port: port}} when port in 1..65_535, URI.new(origin)) and
+             not String.contains?(origin, "%"),
+           do: raise(ArgumentError, "invalid hosted origin")
+
+    T3.HTTP.new(base_url: origin).base_url <> path(environment_id, thread_id)
+  end
+
+  defp segment(id) do
+    unless is_binary(id) and String.valid?(id) and String.trim(id) != "" and id not in [".", ".."] and
+             not String.match?(id, ~r/\p{Cc}/u),
+           do: raise(ArgumentError, "invalid hosted link ID")
+
+    URI.encode(id, fn c -> c in ?a..?z or c in ?A..?Z or c in ?0..?9 or c in [?-, ?_] end)
+  end
+
   defp link_id?(id) do
     is_binary(id) and id != "" and String.valid?(id) and
       not String.match?(id, ~r/[\s\p{Cc}?#<>\\]/u)
