@@ -41,7 +41,8 @@ jobs:
             "${pin}:refs/heads/pinned" refs/heads/main:refs/heads/current
           current=$(git -C "$dir" rev-parse current)
           paths=(
-            packages/contracts/src/{environmentHttp,orchestrationV2,rpc}.ts
+            packages/contracts/src/{environment,environmentHttp,orchestrationV2,rpc}.ts
+            packages/shared/src/threadLinks.ts
             'packages/contracts/src/*Mcp.ts' 'apps/server/src/mcp/toolkits/*/tools.ts'
             apps/server/src/mcp/OrchestratorMcpService.ts
             apps/server/src/orchestration-v2/ThreadManagementService.ts

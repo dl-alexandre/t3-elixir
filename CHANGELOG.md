@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 — Unreleased
+
+- A positive request count after an earlier clear now reports pending work.
+  The request ID and blocking flags remain unknown until a summary arrives.
+- A later user message now supersedes a completed run's user-only card even
+  when the card supplies only `requestedAt`.
+- Use `T3.Board.apply_with_changes/3` to mirror the final changed rows and
+  deletions from a batch. The reducer processes every input in order.
+- Read the public environment ID with `T3.HTTP.Metadata.environment_id/1`
+  and build native thread links with `T3.Thread.url/2`.
+
 ## 0.6.0 — 2026-12-17
 
 - Fold shell snapshots, enrichment, replay and live updates per environment

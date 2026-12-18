@@ -6,6 +6,22 @@ defmodule T3.ThreadTest do
   @launch Map.merge(@ids, %{"projectId" => "project-1", "status" => "queued", "link" => "link"})
   @waiting Map.merge(@ids, %{"timedOut" => true, "status" => "running"})
 
+  test "native links retain literal slashes and percent escapes in thread IDs" do
+    assert T3.Thread.url("env-1", "thread:a/b%3A1") == "t3-thread://v2/env-1/thread:a/b%3A1"
+
+    assert T3.Thread.url("remote", "thread:delegated-task:mcp%3A1") ==
+             "t3-thread://v2/remote/thread:delegated-task:mcp%3A1"
+  end
+
+  test "links reject ambiguous environments and malformed IDs" do
+    assert_raise ArgumentError, fn -> T3.Thread.url("env/other", "thread-1") end
+
+    for invalid <- [nil, "", " ", "two words", "x\ny", "a?b", "a#b", "x>y", <<255>>] do
+      assert_raise ArgumentError, fn -> T3.Thread.url(invalid, "thread-1") end
+      assert_raise ArgumentError, fn -> T3.Thread.url("env", invalid) end
+    end
+  end
+
   defp project(replies) do
     owner = self()
     responses = start_supervised!({Agent, fn -> replies end})

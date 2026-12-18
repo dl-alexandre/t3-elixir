@@ -152,6 +152,41 @@ defmodule T3.ThreadStatusTest do
     assert Request.from_shell(later).pending == false
   end
 
+  test "a user-only card uses the same timestamp for display and supersession" do
+    card = %{"userOnly" => true, "blocking" => false, "requestedAt" => "2026-12-01T02:00:00Z"}
+
+    row = %{
+      "status" => "completed",
+      "pendingRuntimeRequest" => card,
+      "latestUserAuthoredMessageAt" => "2026-12-01T03:00:01+01:00"
+    }
+
+    assert Request.from_shell(row).pending == false
+    newer = put_in(row, ["pendingRuntimeRequest", "createdAt"], "2026-12-01T02:00:02Z")
+    assert %Request{pending: true, created_at: "2026-12-01T02:00:02Z"} = Request.from_shell(newer)
+  end
+
+  test "a new count after a clear restores pending work without reviving an old request" do
+    shell = T3.Shell.apply(T3.Shell.new(), %{"threads" => [@row]})
+
+    for clear <- [%{"pendingRequestCount" => 0}, %{"pendingRuntimeRequest" => nil}] do
+      cleared = update(shell, clear)
+      assert Request.from_shell(cleared.threads["t"]).pending == false
+
+      counted = update(cleared, %{"pendingRequestCount" => 1})
+
+      assert %Request{pending: true, blocking: :unknown, user_only: :unknown, id: nil} =
+               Request.from_shell(counted.threads["t"])
+
+      assert Status.from_shell(counted.threads["t"]).waiting_for_user == :unknown
+    end
+
+    retained = update(shell, %{"pendingRequestCount" => 2})
+    assert %Request{id: "q", blocking: true} = Request.from_shell(retained.threads["t"])
+    explicit = update(shell, %{"pendingRuntimeRequest" => nil, "pendingRequestCount" => 1})
+    assert Request.from_shell(explicit.threads["t"]).pending == false
+  end
+
   test "a sparse completion retires the same run's activity but preserves a concurrent wait" do
     for {active, pending} <- [{"r", false}, {"other", true}] do
       row = Map.merge(@row, %{"activeRunId" => active, "activityRunStatus" => "waiting"})

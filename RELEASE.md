@@ -6,6 +6,24 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Request handling and board mirrors (0.6.1)
+
+On 2026-12-17, all 190 tests passed on macOS with Elixir 1.20.5 and OTP
+29.1.2. The six live checks used a disposable T3 Code 0.1.16 server and
+compared the environment ID against the public descriptor. The native link
+format was checked against the pinned parser and its fixtures.
+
+A separate comparison replayed 50,000 synthetic events across four hosts.
+The 0.6.0 reducer, both 0.6.1 board paths and a mirror rebuilt from the
+reported changes agreed after each batch, including internal metadata.
+
+Run `mix run bench/board_changes.exs` from the checkout to compare
+incremental tracking with a full cache comparison. On a synthetic
+10,000-row board, a batch of 100 edits to five threads took about 154 µs
+with tracking and 1,158 µs with a full comparison in one local run.
+Replacement snapshots still require a full comparison. Use `apply/3`
+when the consumer only needs the updated rows.
+
 ## Catalog and lifecycle validation (0.6.0)
 
 On 2026-12-17 the six live tests for 0.6.0-rc.1 passed against an isolated

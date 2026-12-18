@@ -59,6 +59,11 @@ have background work holding completion. Match `:unknown` flags explicitly.
 See the [Fleet Board migration](docs/BOARD_READER.md#reduce-a-shell-catalog)
 for replay, incremental updates and model and lineage helpers.
 
+Starting in 0.6.1, use [`T3.Board.apply_with_changes/3`](docs/BOARD_EVENTS.md#mirror-changed-rows)
+when another cache needs just the final rows and deletions for a batch.
+You can also [link to a thread](docs/THREADS.md#link-to-a-thread) from a
+catalog row without opening an MCP session.
+
 ## Launch and follow a run
 
 Starting in 0.5.0, you can launch a thread and wait for its outcome. Choose a

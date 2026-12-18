@@ -6,7 +6,8 @@ defmodule T3.Live.MetadataTest do
   test "the live environment descriptor is reachable" do
     http = T3.HTTP.new(base_url: System.fetch_env!("T3_LIVE_HTTP_URL"))
     assert {:ok, %T3.HTTP.Response{status: 200, body: body}} = T3.HTTP.Metadata.descriptor(http)
-    assert is_map(body)
+    assert %{"environmentId" => id} = body
+    assert {:ok, ^id} = T3.HTTP.Metadata.environment_id(http)
   end
 end
 

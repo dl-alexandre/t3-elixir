@@ -5,6 +5,30 @@ on the selected T3 project. For a read-only client, use
 `T3.thread(project, thread_id, run_id)` to follow an existing run or
 [subscribe by thread ID](#subscribe-by-thread-id) for updates across runs.
 
+## Link to a thread
+
+Starting in 0.6.1, read the server's public environment descriptor once
+per connection and use the ID with any thread from that environment.
+
+```elixir
+http = T3.HTTP.new(base_url: "http://127.0.0.1:3773")
+
+with {:ok, environment_id} <- T3.HTTP.Metadata.environment_id(http) do
+  {:ok, T3.Thread.url(environment_id, thread_id)}
+end
+```
+
+The descriptor request needs no token. HTTP failures retain their original
+error. A successful response with a missing or invalid ID returns a protocol
+error. Use `T3.HTTP.Metadata.descriptor/1` for the complete response.
+
+`T3.Thread.url/2` returns a native `t3-thread://v2/…` link for T3 clients.
+It performs no I/O and grants no access. Pass the server's IDs as received.
+The [T3 link parser](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/shared/src/threadLinks.ts#L180-L197)
+preserves slashes and existing percent escapes in the thread ID. The SDK
+rejects slashes in environment IDs, blank IDs, whitespace, control characters
+and ambiguous URL delimiters with `ArgumentError`.
+
 ## Start a run and wait for its outcome
 
 Set `T3_PROJECT_ID` to the ID of a project with a default model. You can

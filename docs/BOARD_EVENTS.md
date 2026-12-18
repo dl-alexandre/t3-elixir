@@ -38,6 +38,33 @@ both views. A reset replaces only the selected host's board rows. Skip the
 raw shell chunk on that path to avoid applying it twice. See the
 [catalog integration guide](BOARD_READER.md#reduce-a-shell-catalog).
 
+## Mirror changed rows
+
+Starting in 0.6.1, `T3.Board.apply_with_changes/3` returns the same rows as
+`T3.Board.apply/3` plus the net changes to an existing mirror. For example,
+an ETS table keyed by `{host, thread_id}` can start with the same rows as
+the board and accept just the changes from each batch.
+
+```elixir
+{rows, changes} = T3.Board.apply_with_changes(rows, values, host: host)
+
+Enum.each(changes, fn
+  {:put, key, row} -> :ets.insert(table, {key, row})
+  {:delete, key} -> :ets.delete(table, key)
+end)
+```
+
+Each changed key appears once. The order between keys is unspecified.
+Puts include the full row, even when only its internal ordering metadata
+changed. Deletions include rows missing from a replacement snapshot.
+A row restored to its initial state within the batch produces no change.
+
+The reducer processes all events in order, including late edits to old
+messages. It checks only touched keys on ordinary updates and compares
+the caches after a reset. Use `apply/3` when you only need the cache.
+Use the original stream to observe intermediate transitions or to advance
+a cursor. An empty change list can still correspond to a consumed chunk.
+
 ## Live read-only probe
 
 On 2026-11-05, an installed local T3 Code 0.1.1 server returned the following

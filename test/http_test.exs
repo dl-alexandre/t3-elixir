@@ -12,6 +12,13 @@ defmodule T3.HTTPTest.Fixture do
     )
 
     case conn.request_path do
+      "/.well-known/t3/environment" ->
+        {status, descriptor} = opts[:descriptor]
+
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(status, JSON.encode!(descriptor))
+
       "/upload" ->
         conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, body)
 
@@ -58,11 +65,13 @@ defmodule T3.HTTPTest do
   use ExUnit.Case, async: true
   alias T3.HTTP
 
-  setup do
+  setup context do
+    descriptor = Map.get(context, :descriptor, {200, %{"environmentId" => "env-1"}})
+
     server =
       start_supervised!(
         {Bandit,
-         plug: {T3.HTTPTest.Fixture, owner: self()},
+         plug: {T3.HTTPTest.Fixture, owner: self(), descriptor: descriptor},
          ip: {127, 0, 0, 1},
          port: 0,
          startup_log: false}
@@ -187,8 +196,8 @@ defmodule T3.HTTPTest do
     http: http
   } do
     public = %{http | token: nil}
-    assert {:ok, _} = HTTP.Metadata.descriptor(public)
-    assert_receive {:http_request, "GET", _, _, headers, _}
+    assert {:ok, "env-1"} = HTTP.Metadata.environment_id(public)
+    assert_receive {:http_request, "GET", "/.well-known/t3/environment", "", headers, _}
     refute List.keymember?(headers, "authorization", 0)
     refute inspect(http) =~ "private-token"
     secret = %{http | token: ConduitMcp.Client.Secret.new("wrapped-token")}
@@ -196,6 +205,27 @@ defmodule T3.HTTPTest do
     refute inspect(response) =~ "wrapped-token"
     assert_receive {:http_request, "GET", _, _, headers, _}
     assert {"authorization", "Bearer wrapped-token"} in headers
+  end
+
+  for id <- [nil, " ", 123] do
+    @tag descriptor: {200, %{"environmentId" => id, "label" => "private-label"}}
+    test "invalid environment ID #{inspect(id)} is a protocol error", %{http: http} do
+      assert {:error, %T3.Error{kind: :protocol, details: %HTTP.Response{body: body}} = error} =
+               HTTP.Metadata.environment_id(http)
+
+      assert body["label"] == "private-label"
+      refute inspect(error) =~ "private-label"
+    end
+  end
+
+  @tag descriptor: {200, %{"id" => "unrelated"}}
+  test "only the top-level environmentId identifies the server", %{http: http} do
+    assert {:error, %T3.Error{kind: :protocol}} = HTTP.Metadata.environment_id(http)
+  end
+
+  @tag descriptor: {403, %{"environmentId" => "denied"}}
+  test "environment discovery preserves HTTP failures", %{http: http} do
+    assert {:error, %T3.Error{kind: :http, code: 403}} = HTTP.Metadata.environment_id(http)
   end
 
   test "redirects and HTTP errors are returned with status and never followed", %{http: http} do

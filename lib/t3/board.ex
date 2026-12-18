@@ -23,17 +23,61 @@ defmodule T3.Board do
   alias T3.Board.Thread
   alias T3.Shell.Event
   @type key :: {term(), String.t()}
+  @type rows :: %{optional(key()) => Thread.t()}
+  @type input :: map() | [map()] | [T3.Shell.change()]
+  @type change :: {:put, key(), Thread.t()} | {:delete, key()}
 
   @doc """
   Fold a chunk, shell snapshot, thread projection or ordered list of
   changes from `T3.Shell.apply_with_changes/2` into a board cache.
   Apply either the raw shell items or their changes once per host.
   """
-  @spec apply(%{optional(key()) => Thread.t()}, map() | [map()] | [T3.Shell.change()], keyword()) ::
-          map()
+  @spec apply(rows(), input(), keyword()) :: rows()
   def apply(rows, values, opts \\ []) when is_map(rows) do
+    {rows, _} = fold(rows, values, opts, nil)
+    rows
+  end
+
+  @doc """
+  Fold the same inputs as `apply/3`, returning `{rows, changes}` for a mirror.
+
+  Each changed `{host, thread_id}` appears once, in unspecified order.
+  A `{:put, key, row}` carries the complete final row, including ordering
+  metadata. A `{:delete, key}` also covers rows absent from a replacement
+  snapshot. Keys restored to their original state are omitted.
+
+  All input events are processed in order. The changes describe the net effect
+  of this call. Use the original stream for intermediate transitions and cursors.
+  """
+  @spec apply_with_changes(rows(), input(), keyword()) :: {rows(), [change()]}
+  def apply_with_changes(rows, values, opts) when is_map(rows) do
+    {updated, touched} = fold(rows, values, opts, MapSet.new())
+    {updated, changes(rows, updated, touched)}
+  end
+
+  # After a reset every row on this host is a candidate. Avoid building a
+  # second index of the whole snapshot, including rows removed by the reset.
+  defp changes(rows, updated, :all) do
+    deletes = for {key, _} <- rows, not is_map_key(updated, key), do: {:delete, key}
+    puts = for {key, row} <- updated, rows[key] !== row, do: {:put, key, row}
+    deletes ++ puts
+  end
+
+  defp changes(rows, updated, touched) do
+    Enum.reduce(touched, [], fn key, changes ->
+      previous = Map.get(rows, key)
+
+      case Map.get(updated, key) do
+        ^previous -> changes
+        nil -> [{:delete, key} | changes]
+        row -> [{:put, key, row} | changes]
+      end
+    end)
+  end
+
+  defp fold(rows, values, opts, touched) do
     host = Keyword.fetch!(opts, :host)
-    Enum.reduce(List.wrap(values), rows, &apply_item(&2, &1, host, opts))
+    Enum.reduce(List.wrap(values), {rows, touched}, &apply_item(&2, &1, host, opts))
   end
 
   @doc "Return `{:upsert, row}` / `{:delete, thread_id}` operations for wire items."
@@ -51,26 +95,35 @@ defmodule T3.Board do
     end)
   end
 
-  defp apply_item(rows, item, host, opts) do
+  defp apply_item(acc, item, host, opts) do
     item = decode(item)
 
-    rows =
+    {rows, touched} =
       if item == :reset or match?({:snapshot, _}, item),
-        do: Map.reject(rows, fn {{row_host, _}, _} -> row_host == host end),
-        else: rows
+        do: reset(acc, host),
+        else: acc
 
     lookup = fn id -> Map.get(rows, {host, id}, %Thread{state: "idle"}) end
 
-    Enum.reduce(operations(item, opts, lookup), rows, fn
-      {:delete, id}, acc ->
-        Map.delete(acc, {host, id})
-
-      {:upsert, %{thread_id: id} = patch}, acc ->
+    Enum.reduce(operations(item, opts, lookup), {rows, touched}, fn
+      {:delete, id}, {rows, touched} ->
         key = {host, id}
-        existing = Map.get(acc, key, %Thread{thread_id: id, host: host})
-        Map.put(acc, key, merge_patch(existing, patch))
+        {Map.delete(rows, key), touch(touched, key)}
+
+      {:upsert, %{thread_id: id} = patch}, {rows, touched} ->
+        key = {host, id}
+        existing = Map.get(rows, key, %Thread{thread_id: id, host: host})
+        {Map.put(rows, key, merge_patch(existing, patch)), touch(touched, key)}
     end)
   end
+
+  defp reset({rows, touched}, host) do
+    rows = Map.reject(rows, fn {{row_host, _}, _} -> row_host == host end)
+    {rows, if(touched, do: :all)}
+  end
+
+  defp touch(%MapSet{} = touched, key), do: MapSet.put(touched, key)
+  defp touch(mode, _key), do: mode
 
   defp decode(:reset), do: :reset
   defp decode({:put, :thread, id, %{"id" => id} = row}), do: {:thread, row}

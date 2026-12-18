@@ -116,6 +116,11 @@ defmodule T3.Shell.Reducer do
         Map.has_key?(patch, "pendingRuntimeRequest") ->
           Map.delete(previous, "pendingRequestCount")
 
+        # A positive count supersedes an earlier clear, but cannot identify the new request.
+        is_nil(previous["pendingRuntimeRequest"]) and
+            match?(n when is_integer(n) and n > 0, patch["pendingRequestCount"]) ->
+          Map.delete(previous, "pendingRuntimeRequest")
+
         true ->
           previous
       end

@@ -50,6 +50,32 @@ defmodule T3.Thread do
   end
 
   @doc """
+  Build a native T3 thread link from an environment ID and a thread ID.
+
+      iex> T3.Thread.url("env-1", "thread:a/b%3A1")
+      "t3-thread://v2/env-1/thread:a/b%3A1"
+
+  T3 splits the path at the first slash and reads both IDs literally.
+  Supply the original IDs, including any existing percent escapes.
+  Raises `ArgumentError` for invalid link IDs. Use
+  `T3.HTTP.Metadata.environment_id/1` to read an environment ID.
+  """
+  @spec url(String.t(), String.t()) :: String.t()
+  def url(environment_id, thread_id) do
+    unless link_id?(environment_id) and not String.contains?(environment_id, "/"),
+      do: raise(ArgumentError, "invalid environment ID for a T3 link")
+
+    unless link_id?(thread_id), do: raise(ArgumentError, "invalid thread ID for a T3 link")
+
+    "t3-thread://v2/#{environment_id}/#{thread_id}"
+  end
+
+  defp link_id?(id) do
+    is_binary(id) and id != "" and String.valid?(id) and
+      not String.match?(id, ~r/[\s\p{Cc}?#<>\\]/u)
+  end
+
+  @doc """
   Read a thread's current projection over an existing native RPC connection.
 
       T3.Thread.projection(rpc, thread_id, timeout: 5_000)

@@ -41,7 +41,7 @@ defmodule T3.Thread.Request do
             pending: true,
             id: summary["id"],
             kind: summary["kind"],
-            created_at: summary["createdAt"] || summary["requestedAt"],
+            created_at: created_at(summary),
             blocking: flag(summary["blocking"]),
             user_only: flag(summary["userOnly"])
           }
@@ -65,6 +65,7 @@ defmodule T3.Thread.Request do
   def waiting_for_user(%__MODULE__{}), do: :unknown
 
   defp none, do: %__MODULE__{pending: false, blocking: false, user_only: false}
+  defp created_at(summary), do: summary["createdAt"] || summary["requestedAt"]
   defp flag(value) when is_boolean(value), do: value
   defp flag(_), do: :unknown
 
@@ -72,7 +73,7 @@ defmodule T3.Thread.Request do
     cond do
       summary["userOnly"] == true and ended?(row) ->
         # A link stays open until a later user-authored message supersedes it.
-        superseded?(summary["createdAt"], row["latestUserAuthoredMessageAt"])
+        superseded?(created_at(summary), row["latestUserAuthoredMessageAt"])
 
       is_binary(summary["runId"]) and is_binary(row["latestRunId"]) ->
         summary["runId"] not in [row["latestRunId"], row["activeRunId"]] or ended?(row)

@@ -133,6 +133,21 @@ lifetimes and stale poll checks in Fleet Board. Compare both paths on the
 same ordered inputs before removing the old one. A running thread renamed
 during a disconnect should still be running after replay.
 
+In 0.6.1, Fleet Board can also replace a comparison of every board row
+after each shell callback. Pass the ordered shell changes through once.
+
+```elixir
+{shell, catalog_changes} = T3.Shell.apply_with_changes(state.shell, event)
+{rows, board_changes} = T3.Board.apply_with_changes(state.rows, catalog_changes, host: host)
+{%{state | shell: shell, rows: rows}, board_changes}
+```
+
+Use `catalog_changes` for project and lifecycle metadata. Use
+[`board_changes`](BOARD_EVENTS.md#mirror-changed-rows) for the final board
+rows and deletions. Keep the application's buffering, flush schedule and
+fallback policy. Accept the original chunk before acknowledging it even
+when neither list contains a change.
+
 ### Readiness and replay
 
 - Connection status events clear `snapshot_received?` and `synchronized?`
@@ -176,8 +191,11 @@ delta, a bounded thread projection or a board row can lack this information.
 
 Match `true`, `false` and `:unknown` explicitly. **Elixir treats `:unknown` as
 truthy.** A missing request summary differs from an explicit null. A count
-alone cannot tell you whether a question blocks the run. A user-only link can
-stay pending after completion until a later user-authored message. An ordinary
+alone cannot tell you whether a question blocks the run. A new positive count
+after a clear reports pending work without reviving the old request. An
+explicit null in the new update still clears the summary. A user-only link can
+stay pending after completion until a later user-authored message. The SDK
+uses `createdAt` for this comparison, falling back to `requestedAt`. An ordinary
 leftover request on a terminal thread without live activity is suppressed.
 The shell cannot always distinguish a link card from a secret card.
 
