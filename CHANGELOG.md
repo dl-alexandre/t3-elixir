@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.3 — Unreleased
+## 0.6.3 — 2026-12-17
 
 - Preserve board ordering across chunks with `T3.Board.compact/1` and
   `T3.Board.Buffer`. Admission reports full buffers and oversized chunks
