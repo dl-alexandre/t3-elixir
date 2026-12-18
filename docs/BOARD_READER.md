@@ -86,7 +86,7 @@ an empty cache. See [stream guarantees](STREAM_CONTRACT.md).
 
 ## Reduce a shell catalog
 
-In 0.6.0-rc.1, a service can replace its shell event parser with a pure
+In 0.6.0, a service can replace its shell event parser with a pure
 reducer. Keep a separate `T3.Shell.new()` per environment and subscription
 filter. Use `T3.Shell.apply(shell, event)` for a catalog alone. If you also
 maintain board rows or an ETS index, use `T3.Shell.apply_with_changes/2`.
@@ -162,9 +162,10 @@ raw rows or change records. Store only what the application needs.
 
 ### Interpret a merged row
 
-Use the merged string-keyed row from `shell.threads[id]`, rather than a sparse
-delta or a bounded thread projection. A board row remains a small display
-summary and lacks the evidence needed for these helpers.
+Use the merged string-keyed row from `shell.threads[id]`. Derive lifecycle
+facts before trimming fields for display or replication. For example, dropping
+`awaited` from a pull request watch can hide a completion hold. A sparse
+delta, a bounded thread projection or a board row can lack this information.
 
 | Helper | Facts |
 |---|---|

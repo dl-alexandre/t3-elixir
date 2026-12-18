@@ -1,7 +1,7 @@
 defmodule T3.MixProject do
   use Mix.Project
 
-  @version "0.6.0-rc.1"
+  @version "0.6.0"
 
   def project do
     [
