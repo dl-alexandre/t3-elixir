@@ -13,8 +13,14 @@ defmodule T3.RPC.Stream do
           | :snapshot_required
           | :synchronized
 
-  @doc "Return ordered `{zero_based_index, signal}` pairs. Reset readiness on reconnect."
-  @spec signals(list()) :: [{non_neg_integer(), signal()}]
+  @doc """
+  Return ordered `{zero_based_index, signal}` pairs for one map or a chunk.
+  A bare catch-up projection counts as a thread snapshot. A deleted thread
+  cannot establish snapshot readiness. Reset readiness on reconnect.
+  """
+  @spec signals(map() | list()) :: [{non_neg_integer(), signal()}]
+  def signals(item) when is_map(item), do: signals([item])
+
   def signals(values) when is_list(values) do
     for {item, index} <- Enum.with_index(values), signal = signal(item), do: {index, signal}
   end
@@ -34,17 +40,20 @@ defmodule T3.RPC.Stream do
         :snapshot_required
 
       :other ->
-        case item do
-          %{"kind" => "snapshot", "projection" => %{"thread" => %{"id" => id}}}
-          when is_binary(id) ->
-            if String.trim(id) != "", do: :thread_snapshot
-
-          _ ->
-            nil
-        end
+        projection_signal(item)
 
       _ ->
         nil
     end
   end
+
+  defp projection_signal(%{"kind" => "snapshot", "projection" => projection}),
+    do: projection_signal(projection)
+
+  defp projection_signal(%{"thread" => %{"id" => id} = thread} = item)
+       when not is_map_key(item, "kind") and is_binary(id) do
+    if is_nil(thread["deletedAt"]) and String.trim(id) != "", do: :thread_snapshot
+  end
+
+  defp projection_signal(_), do: nil
 end

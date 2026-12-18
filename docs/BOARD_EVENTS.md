@@ -18,7 +18,8 @@ when no run exists. Thread metadata events preserve the existing run state.
 work-started, started or completed); shell rows use the corresponding latest-run
 summary timestamps. This is activity time, not a promise that the run completed.
 Timestamps remain ISO 8601 wire strings. Message snippets collapse whitespace and
-keep at most 160 graphemes; override with `snippet_length: 240`.
+keep at most 160 graphemes by default. Set `:snippet_length` to a
+nonnegative integer to change the limit.
 
 Use `apply/3` for stateful folding: it preserves values absent from sparse events,
 replaces only the matching host's cache on an authoritative shell snapshot and
@@ -75,7 +76,8 @@ later arrival. Different creation times can change which message wins
 against an existing row, so both events stay in order. Other events,
 snapshots and markers separate groups of edits.
 
-`T3.Board.Buffer` applies this rule across chunks. The example handles
+`T3.Board.Buffer` applies this rule across chunks. Both `T3.Board.compact/1`
+and `T3.Board.Buffer.put/2` accept a single map or a list. The example handles
 overflow synchronously. The caller decides when to flush a partial batch.
 
 ```elixir

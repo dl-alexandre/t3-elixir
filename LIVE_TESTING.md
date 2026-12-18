@@ -11,8 +11,8 @@ mix test test/live --include live --warnings-as-errors
 Tests with missing environment variables are skipped. The default harness performs
 read operations: environment metadata, MCP project/thread discovery, HTTP shell
 snapshot and RPC server configuration. It does not launch threads, change settings,
-redeem guest shares or control devices. Disposable attachment tests require a
-separate explicit opt-in, described below.
+redeem guest shares or control devices. Disposable thread and attachment
+tests each require a separate explicit opt-in, described below.
 
 | Test | Required environment variables |
 |---|---|
@@ -41,6 +41,27 @@ A passing fixture suite is not a substitute for these tests against each support
 T3 version. Record the T3 version, upstream contract revision, OS and Elixir/OTP
 combination when preparing a release. Media, guest and mutation workflows need a
 separate disposable environment and explicit test fixtures before enabling them.
+
+## Disposable native thread check
+
+Start a separate loopback T3 server with a fresh data directory and one
+empty project. Set `T3_LIVE_HTTP_URL` to that server's origin,
+`T3_LIVE_BASE_DIR` to its absolute data directory and
+`T3_LIVE_PROJECT_ROOT` to the project's exact absolute workspace root.
+Set `T3_LIVE_CLI` if the matching executable is outside your path.
+Use only a disposable instance. The test writes a thread and leaves it
+in that instance.
+
+```sh
+T3_LIVE_DISPOSABLE_THREADS=1 mix test test/live/native_thread_test.exs --include live --warnings-as-errors
+```
+
+The test obtains short-lived local credentials and checks the sole project
+before launching a thread without an initial message. It checks duplicate
+launch, settlement and deferred dispatch, stale-run rejection, read-only
+authorization, snapshot delivery, synchronization and buffered reduction.
+It requests no provider turn. Stop the server and discard its data
+directory and project after the run.
 
 ## Disposable attachment checks
 

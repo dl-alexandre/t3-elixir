@@ -69,8 +69,9 @@ defmodule T3.LocalAuth do
 
   Accepts a loopback `:base_url`, the options for `issue/1` (including overrides
   for `:ttl` and `:scopes`), `:ticket`, `:connect_timeout` and `:timeout`.
-  The connection is valid only during the callback. Setup failures return an
-  error tuple. The callback's return, exception, throw or exit is preserved.
+  The connection is valid only during the callback. Setup failures return
+  `{:error, %T3.Error{code: :setup_failed}}` with the original error in
+  `details`. The callback's return, exception, throw or exit is preserved.
 
   Close and revocation failures emit `[:t3, :local_auth, :cleanup]` with
   `%{count: 1}` and `%{stage: :close | :revoke, outcome: :error}`. Watch this
@@ -81,14 +82,14 @@ defmodule T3.LocalAuth do
   def with_rpc(opts, fun) when is_function(fun, 1) do
     opts = Keyword.put_new(opts, :ttl, "1m")
 
-    with {:ok, state} <- provider_state(opts),
-         {:ok, credential} <- issue(opts) do
+    with {:ok, state} <- setup(provider_state(opts)),
+         {:ok, credential} <- setup(issue(opts)) do
       try do
         {connection, _} = connect_options(%{state | credential: credential})
         limits = Keyword.take(opts, [:connect_timeout, :timeout])
 
-        with {:ok, connection} <- connection,
-             {:ok, rpc} <- T3.RPC.start_scoped(connection ++ limits) do
+        with {:ok, connection} <- setup(connection),
+             {:ok, rpc} <- setup(T3.RPC.start_scoped(connection ++ limits)) do
           try do
             fun.(rpc)
           after
@@ -99,6 +100,16 @@ defmodule T3.LocalAuth do
         cleanup(:revoke, fn -> revoke(credential, opts) end)
       end
     end
+  end
+
+  # Apply only to setup steps. The callback may itself return an RPC error.
+  defp setup({:ok, _} = result), do: result
+
+  defp setup({:error, cause}) do
+    kind = if match?(%Error{}, cause), do: cause.kind, else: :local_auth
+
+    {:error,
+     %Error{kind: kind, code: :setup_failed, message: "Local RPC setup failed", details: cause}}
   end
 
   defp cleanup(stage, fun) do
@@ -126,19 +137,30 @@ defmodule T3.LocalAuth do
   @spec issue(keyword()) :: {:ok, Credential.t()} | {:error, Error.t()}
   def issue(opts \\ []) do
     with :ok <- validate_issue_options(opts),
-         {:ok, result} <- CLI.run(cli(opts), issue_arguments(opts)),
-         {:ok, decoded} <- JSON.decode(result.output),
-         {:ok, credential} <- credential(decoded) do
-      {:ok, credential}
+         {:ok, result} <- CLI.run(cli(opts), issue_arguments(opts), stderr: :discard),
+         {:ok, %{"sessionId" => id} = decoded} when is_binary(id) and id != "" <-
+           JSON.decode(result.output) do
+      case credential(decoded) do
+        {:ok, _} = issued ->
+          issued
+
+        :error ->
+          cleanup(:revoke, fn -> revoke_session(id, opts) end)
+          issue_failed()
+      end
     else
-      _ -> error(:issue_failed, "Cannot issue local T3 service credential")
+      _ -> issue_failed()
     end
   end
+
+  defp issue_failed, do: error(:issue_failed, "Cannot issue local T3 service credential")
 
   @doc "Revoke a credential issued by the same local T3 data directory."
   @spec revoke(Credential.t()) :: :ok | {:error, Error.t()}
   @spec revoke(Credential.t(), keyword()) :: :ok | {:error, Error.t()}
-  def revoke(%Credential{session_id: id}, opts \\ []) do
+  def revoke(%Credential{session_id: id}, opts \\ []), do: revoke_session(id, opts)
+
+  defp revoke_session(id, opts) do
     case CLI.run(cli(opts), ["auth", "session", "revoke", id] ++ base_arguments(opts)) do
       {:ok, _} -> :ok
       {:error, _} -> error(:revoke_failed, "Cannot revoke local T3 service credential")

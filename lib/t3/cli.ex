@@ -27,7 +27,7 @@ defmodule T3.CLI do
   @type t :: %__MODULE__{}
 
   defmodule Result do
-    @moduledoc "A completed CLI invocation. stdout and stderr share the output field."
+    @moduledoc "A completed CLI invocation. Output combines stdout and stderr by default."
     @derive {Inspect, only: [:exit_status]}
     defstruct [:exit_status, :output]
     @type t :: %__MODULE__{exit_status: non_neg_integer() | nil, output: binary() | nil}
@@ -61,7 +61,11 @@ defmodule T3.CLI do
     client
   end
 
-  @doc "Run T3 with literal arguments. Optional :input iodata is written then stdin closes; default input is empty."
+  @doc """
+  Run T3 with literal arguments. Optional `:input` iodata is written before
+  closing stdin. The default input is empty. Pass `stderr: :discard` for
+  machine-readable stdout without diagnostic output.
+  """
   @spec run(t(), [String.t()]) :: {:ok, Result.t()} | {:error, Error.t()}
   @spec run(t(), [String.t()], keyword()) :: {:ok, Result.t()} | {:error, Error.t()}
   def run(%__MODULE__{} = client, args, opts \\ []) do
@@ -107,7 +111,10 @@ defmodule T3.CLI do
     end
   end
 
-  @doc "Start a linked runner; :owner defaults to caller. Stdin stays open unless :input is supplied."
+  @doc """
+  Start a linked runner. The owner defaults to the caller. Stdin stays open
+  unless `:input` is supplied. Pass `stderr: :discard` to stream only stdout.
+  """
   @spec stream(t(), [String.t()]) :: GenServer.on_start() | {:error, Error.t()}
   @spec stream(t(), [String.t()], keyword()) :: GenServer.on_start() | {:error, Error.t()}
   def stream(%__MODULE__{} = client, args, opts \\ []) do

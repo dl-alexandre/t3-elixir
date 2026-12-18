@@ -36,11 +36,12 @@ defmodule T3.Board do
 
   @doc """
   Compact adjacent complete message edits for final board reduction.
+  Accepts one map or a list of inputs and always returns a list.
   IDs, roles and creation times must match. Equal update times favor the
   later arrival. Sparse edits and non-message items preserve order.
   Use the original stream for ACKs, cursors, signals and event history.
   """
-  @spec compact(list()) :: list()
+  @spec compact(map() | list()) :: list()
   defdelegate compact(values), to: T3.Board.Buffer
 
   @doc """
@@ -384,7 +385,7 @@ defmodule T3.Board do
 
   defp newest_run([head | rest], %{latest: true}) do
     Enum.reduce(rest, head, fn run, prior ->
-      if newer_run?(run_meta(run), run_meta(prior)), do: run, else: prior
+      if latest_run?(run_meta(run), run_meta(prior)), do: run, else: prior
     end)
   end
 
@@ -418,7 +419,7 @@ defmodule T3.Board do
       old = existing.__meta__
 
       {patch, candidate} =
-        if Map.has_key?(candidate, :run) and not newer_run?(candidate.run, Map.get(old, :run)) do
+        if Map.has_key?(candidate, :run) and not accept_run?(candidate.run, old[:run], opts) do
           patch = if opts.latest, do: Map.delete(patch, :last_turn_at), else: patch
           {Map.delete(patch, :state), Map.delete(candidate, :run)}
         else
@@ -450,13 +451,27 @@ defmodule T3.Board do
       patch =
         cond do
           not Map.has_key?(patch, :last_turn_at) -> patch
-          opts.latest and get_in(old, [:run, :id]) != get_in(candidate, [:run, :id]) -> patch
+          opts.latest and not same_run?(candidate[:run], old[:run]) -> patch
           true -> Map.update!(patch, :last_turn_at, &latest([&1, existing.last_turn_at]))
         end
 
       struct(existing, Map.put(patch, :__meta__, meta))
     end
   end
+
+  defp accept_run?(new, old, %{latest: true}), do: latest_run?(new, old)
+  defp accept_run?(new, old, _), do: newer_run?(new, old)
+  defp latest_run?(new, old), do: same_run?(new, old) or newer_run?(new, old)
+
+  # Missing IDs alone cannot establish that two updates describe the same run.
+  defp same_run?(%{id: nil, ordinal: a}, %{id: nil, ordinal: b})
+       when is_integer(a) and is_integer(b), do: a == b
+
+  defp same_run?(%{id: nil, requested_at: a}, %{id: nil, requested_at: b})
+       when is_binary(a) and is_binary(b), do: timestamp_key(a) == timestamp_key(b)
+
+  defp same_run?(%{id: id}, %{id: id}) when not is_nil(id), do: true
+  defp same_run?(_, _), do: false
 
   defp newer_run?(_new, nil), do: true
   defp newer_run?(%{id: id}, %{id: id}) when not is_nil(id), do: true

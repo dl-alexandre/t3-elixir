@@ -151,7 +151,14 @@ Loopback HTTP and HTTPS origins become WS and WSS connections respectively.
 The connection is scoped to the callback. Use a supervised provider for
 long-lived subscriptions. Do not return a live subscription from this call.
 
-Setup failures return an error tuple. Cleanup preserves the callback's
+If setup fails before the callback runs, the result is
+`{:error, %T3.Error{code: :setup_failed, details: cause}}`. The wrapper
+preserves the original error kind and leaves callback errors unchanged.
+Local credential issuance parses stdout separately from CLI diagnostics.
+If a session ID is available but credential validation fails, the SDK
+attempts to revoke that session.
+
+Cleanup preserves the callback's
 result, exception, throw or catchable exit. Monitor
 `[:t3, :local_auth, :cleanup]` for failures with measurement `count: 1`
 and metadata `stage: :close` or `stage: :revoke`, `outcome: :error`.

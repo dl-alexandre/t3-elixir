@@ -13,6 +13,7 @@ defmodule T3.CLITest do
       --help) printf 'SUBCOMMANDS\n  project    Manage projects.\n  service    Manage service.\n';;
       --version) printf 't3 fixture';;
       fail) printf 'failure details' >&2; exit 7;;
+      json) printf 'diagnostic' >&2; printf '{}';;
       wait) exec /bin/sleep 10;;
       wait-pid) printf '%s' "$$" > wait.pid; exec /bin/sleep 10;;
       stdin) exec /bin/cat;;
@@ -34,6 +35,13 @@ defmodule T3.CLITest do
     assert {:ok, %{output: output}} = CLI.run(cli, ["$(touch sentinel)", "a b", "`id`", "--flag"])
     assert output == "$(touch sentinel)\na b\n`id`\n--flag\n"
     refute File.exists?(Path.join(cli.cwd, "sentinel"))
+  end
+
+  test "machine-readable stdout is opt-in and diagnostics stay combined by default", %{cli: cli} do
+    assert {:ok, %{output: output}} = CLI.run(cli, ["json"])
+    assert output =~ "diagnostic"
+    assert output =~ "{}"
+    assert {:ok, %{output: "{}"}} = CLI.run(cli, ["json"], stderr: :discard)
   end
 
   test "uses T3CODE_CLI_PATH when the executable option is defaulted", %{cli: cli} do

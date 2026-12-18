@@ -16,7 +16,16 @@ defmodule T3.ThreadTest do
     assert T3.Thread.hosted_url("http://[::1]:3773", "e", "a-_") ==
              "http://[::1]:3773/threads/e/a-_"
 
-    for id <- [nil, "", "  ", <<255>>, "..", ".", "a\nb"] do
+    assert T3.Thread.hosted_url("HTTPS://APP.example:443", "env", "t") ==
+             "https://app.example/threads/env/t"
+
+    assert T3.Thread.hosted_url("http://LOCALHOST:80/", "env", "t") ==
+             "http://localhost/threads/env/t"
+
+    assert T3.Thread.hosted_url("https://APP.example:8443/", "env", "t") ==
+             "https://app.example:8443/threads/env/t"
+
+    for id <- [nil, "", "  ", " env", "thread ", <<255>>, "..", ".", "a\nb"] do
       assert_raise ArgumentError, fn -> T3.Thread.path(id, "t") end
       assert_raise ArgumentError, fn -> T3.Thread.path("e", id) end
     end

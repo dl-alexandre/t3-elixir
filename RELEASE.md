@@ -8,9 +8,14 @@ credentials, T3 tokens or live-environment configuration.
 
 ## Board buffering and native commands (0.6.3)
 
-All 214 tests passed on macOS with Elixir 1.20.5 and OTP 29.1.2, including
-six live tests against a disposable server. The 208 offline tests also
+All 227 tests passed on macOS with Elixir 1.20.5 and OTP 29.1.2, including
+seven live tests against a disposable server. The 220 offline tests also
 passed locally on Elixir 1.18.4 with OTP 27 and Elixir 1.19.4 with OTP 28.
+
+Separate randomized checks found no mismatches in 80,000 comparisons of
+direct, compacted and buffered board reduction, 60,000 comparisons against
+the default 0.6.1 board or 40,000 comparisons of full and compacted shell
+views after merging events.
 
 A local comparison replayed 50,000 synthetic inputs in 1,000 batches across
 four hosts. The 0.6.1 board, both 0.6.3 board paths, buffered reduction and
@@ -23,8 +28,9 @@ On an isolated T3 Code 0.1.16 server, a second launch with the same command
 and thread IDs resumed the existing thread. Duplicate settlement and
 deferred dispatch each returned the sequence from the first call. A stale
 run guard and a write with read-only credentials were rejected. These
-observations apply to the tested inputs and server version. Consumers
-must reconcile ambiguous writes before considering a retry.
+observations apply to the tested inputs and server version. Repeat them
+with the [disposable native thread check](LIVE_TESTING.md#disposable-native-thread-check).
+Consumers must reconcile ambiguous writes before considering a retry.
 
 ## Request handling and board mirrors (0.6.1)
 

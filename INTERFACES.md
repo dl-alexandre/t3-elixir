@@ -219,6 +219,17 @@ reduce these shell events locally. The status, request, lineage and model
 helpers operate on merged shell rows without additional RPC calls. See the
 [board guide](docs/BOARD_READER.md#reduce-a-shell-catalog).
 
+`T3.RPC.Thread.launch/2` calls `orchestration.launchThread`. The
+`dispatch/4` and `settle/3` helpers send `message.dispatch` and
+`thread.settle` through `orchestration.dispatchCommand`. See
+[native commands](docs/THREADS.md#native-thread-commands) for write outcomes.
+`T3.LocalAuth.with_rpc/2` scopes a local credential and connection to one
+callback. Reader timing events cover setup and initial synchronization.
+
+`T3.RPC.Stream.signals/1`, `T3.Board.compact/1`, `T3.Board.Buffer` and
+`T3.Shell.compact/2` process received data locally. `T3.Thread.path/2` and
+`T3.Thread.hosted_url/3` build hosted links without a server call.
+
 Use a permitted environment access token or a single-use RPC ticket from
 `T3.HTTP.Auth.web_socket_ticket_for(http, "rpc")`. MCP OAuth client tokens are
 rejected by T3 on this surface. TLS/loopback policy and token redaction apply.

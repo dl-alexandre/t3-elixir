@@ -8,13 +8,19 @@
 - Filter message roles, provider turns, runs and activity timestamps with
   opt-in board options. Keep a smaller shell view with `T3.Shell.compact/2`.
   Sparse shell updates switching to a different latest run now discard
-  the previous run's timestamps.
+  the previous run's timestamps. Latest-run selection uses ordinals or
+  request times to distinguish runs when IDs are missing.
 - Open a one-shot local connection with `T3.LocalAuth.with_rpc/2`. Observe
   cleanup failures and separate reader timings for credential acquisition,
-  connection, subscription setup and synchronization.
+  connection, subscription setup and synchronization. Setup errors carry
+  `:setup_failed`. Local credential issuance reads only CLI stdout and
+  attempts revocation if a session ID parses but credential validation fails.
 - Launch, dispatch and settle through `T3.RPC.Thread` with caller-owned IDs
-  and no automatic retries. Readers reject the two native command endpoints
-  as subscription, catch-up and health check methods.
+  and no automatic retries. Readers reject `launchThread`, `dispatchCommand`,
+  `forceStopThread` and `stopWorkflow` in the orchestration namespace as
+  subscription, catch-up and health check methods.
+- Reject invalid JSON inputs to RPC calls, subscriptions and replies with
+  `:invalid_json` while keeping the connection and pending calls alive.
 - Build hosted thread links with `T3.Thread.path/2` and
   `T3.Thread.hosted_url/3`. Native links keep their existing encoding.
 

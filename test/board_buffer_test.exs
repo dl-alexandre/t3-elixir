@@ -85,6 +85,16 @@ defmodule T3.BoardBufferTest do
     assert Board.apply(rows, b, @opts) == rows
   end
 
+  test "single-map admissions compact together and enforce the same bounds as chunks" do
+    newer = edit(@late, "winner")
+    older = edit(@early, "loser")
+    {:ok, first} = Buffer.put(Buffer.new(max_items: 1), newer)
+    {:ok, next} = Buffer.put(first, older)
+    assert Buffer.values(next) == Board.compact(newer)
+    assert {:error, :full} = Buffer.put(next, @marker)
+    assert Board.apply(%{}, Buffer.values(next), @opts) == Board.apply(%{}, [newer, older], @opts)
+  end
+
   test "admission is atomic, distinguishes capacity from oversized input and counts replacement bytes" do
     short = edit(@late, "ok")
     large = edit(@early, String.duplicate("x", 5000))
@@ -121,6 +131,61 @@ defmodule T3.BoardBufferTest do
              []
 
     assert T3.RPC.Stream.signals([put_in(detail, ["projection", "thread", "id"], "  ")]) == []
+  end
+
+  test "bare projections establish readiness but deleted threads and shell deltas do not" do
+    projection = %{"thread" => %{"id" => "t", "deletedAt" => nil}}
+    deleted = put_in(projection, ["thread", "deletedAt"], @late)
+    delta = Map.put(projection, "kind", "thread.updated")
+    assert T3.RPC.Stream.signals(projection) == [{0, :thread_snapshot}]
+
+    assert T3.RPC.Stream.signals([deleted, delta, projection, @marker]) == [
+             {2, :thread_snapshot},
+             {3, :synchronized}
+           ]
+
+    for input <- [deleted, %{"kind" => "snapshot", "projection" => deleted}] do
+      assert T3.RPC.Stream.signals(input) == []
+      assert Board.apply(%{}, [projection, input], @opts) == %{}
+    end
+  end
+
+  test "snippet length is validated before a partial batch or empty snapshot is reduced" do
+    for invalid <- [-1, 1.5, nil] do
+      assert_raise ArgumentError, ~r/snippet_length/, fn ->
+        Board.apply(%{}, [], host: :local, snippet_length: invalid)
+      end
+    end
+
+    rows = Board.apply(%{}, edit(@early, "preview"), host: :local, snippet_length: 0)
+    assert rows[{:local, "t"}].last_message_snippet == ""
+  end
+
+  test "latest-only activity replaces an older run when both IDs are absent" do
+    opts = [host: :local, run_selection: :latest]
+
+    for ordinals <- [true, false] do
+      old = %{"status" => "completed", "requestedAt" => @created, "completedAt" => @late}
+      new = %{"status" => "running", "requestedAt" => @early}
+
+      {old, new} =
+        if ordinals,
+          do: {Map.put(old, "ordinal", 1), Map.put(new, "ordinal", 2)},
+          else: {old, new}
+
+      events = [event("run.created", old), event("run.created", new), event("run.updated", old)]
+      projection = %{"thread" => %{"id" => "t"}, "runs" => [old, new]}
+
+      for input <- [events, projection] do
+        row = Board.apply(%{}, input, opts)[{:local, "t"}]
+        assert {row.state, row.last_turn_at} == {"running", @early}
+      end
+
+      finished = Map.merge(new, %{"status" => "completed", "completedAt" => @late})
+      rows = Board.apply(%{}, events ++ [event("run.updated", finished)], opts)
+      assert rows[{:local, "t"}].state == "completed"
+      assert rows[{:local, "t"}].last_turn_at == @late
+    end
   end
 
   test "seeded sequences preserve arbitrary prior caches, flush boundaries and future edits for all policies" do

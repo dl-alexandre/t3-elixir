@@ -32,8 +32,10 @@ defmodule T3.Board.Buffer do
     struct!(__MODULE__, opts)
   end
 
-  @doc "Atomically admit an ordered list of board inputs."
-  @spec put(t(), list()) :: {:ok, t()} | {:error, :full | :too_large}
+  @doc "Atomically admit one map or an ordered list of board inputs."
+  @spec put(t(), map() | list()) :: {:ok, t()} | {:error, :full | :too_large}
+  def put(%__MODULE__{} = buffer, item) when is_map(item), do: put(buffer, [item])
+
   def put(%__MODULE__{} = buffer, values) when is_list(values) do
     case admit(buffer, values) do
       :overflow when buffer.count == 0 ->
@@ -53,6 +55,8 @@ defmodule T3.Board.Buffer do
   def values(%__MODULE__{reversed: reversed}), do: Enum.reverse(reversed)
 
   @doc false
+  def compact(item) when is_map(item), do: [item]
+
   def compact(values) when is_list(values) do
     {items, _} =
       Enum.reduce(values, {[], nil}, fn item, {items, previous} ->

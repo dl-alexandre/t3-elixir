@@ -45,6 +45,7 @@ defmodule T3.LocalAuthTest do
     printf '%s\n' "$*" >> "$FIXTURE_DIR/commands"
     if [ "$3" = "revoke" ] && [ -f "$FIXTURE_DIR/fail_revoke" ]; then exit 2; fi
     if [ "$3" = "issue" ]; then
+      if [ -f "$FIXTURE_DIR/warn" ]; then printf 'diagnostic on stderr\n' >&2; fi
       count=0
       if [ -f "$FIXTURE_DIR/count" ]; then read -r count < "$FIXTURE_DIR/count"; fi
       count=$((count + 1))
@@ -89,13 +90,56 @@ defmodule T3.LocalAuthTest do
                LocalAuth.with_rpc(Keyword.put(opts, :base_url, origin), fn _ -> flunk() end)
     end
 
-    assert {:error, %T3.Error{kind: :configuration}} =
+    assert {:error,
+            %T3.Error{
+              kind: :configuration,
+              code: :setup_failed,
+              details: %T3.Error{code: :non_local_origin}
+            }} =
              LocalAuth.with_rpc(remote, fn _ -> flunk() end)
 
     refute File.exists?(Path.join(dir, "commands"))
-    assert {:error, %T3.Error{} = error} = LocalAuth.with_rpc(opts, fn _ -> flunk() end)
+
+    assert {:error, %T3.Error{code: :setup_failed, details: %T3.Error{} = original} = error} =
+             LocalAuth.with_rpc(opts, fn _ -> flunk() end)
+
+    assert error.kind == original.kind
     refute inspect(error) =~ "private"
     assert File.read!(Path.join(dir, "commands")) =~ "auth session revoke session-1"
+  end
+
+  test "only setup failures get tagged, even if the callback reports a transport failure", %{
+    cli: cli
+  } do
+    opts = scoped(cli)
+    result = {:error, %T3.Error{kind: :transport, code: :outcome_unknown}}
+    assert ^result = LocalAuth.with_rpc(opts, fn _ -> result end)
+  end
+
+  test "CLI diagnostics cannot corrupt a valid session or prevent revocation", %{
+    cli: cli,
+    dir: dir
+  } do
+    File.touch!(Path.join(dir, "warn"))
+    assert :ok = LocalAuth.with_rpc(scoped(cli), fn _ -> :ok end)
+    assert_receive {:auth, ["Bearer private-token-1"]}
+    assert File.read!(Path.join(dir, "commands")) =~ "auth session revoke session-1"
+  end
+
+  test "an invalid credential is revoked using the parsed session and original base directory", %{
+    cli: cli,
+    dir: dir
+  } do
+    for {expiry, n} <- [{"2000-01-01T00:00:00Z", 1}, {"invalid", 2}] do
+      cli = %{cli | env: List.keystore(cli.env, "FIXTURE_EXPIRY", 0, {"FIXTURE_EXPIRY", expiry})}
+      opts = [cli: cli, base_dir: dir, base_url: "http://localhost"]
+
+      assert {:error, %T3.Error{code: :setup_failed, details: %T3.Error{code: :issue_failed}}} =
+               LocalAuth.with_rpc(opts, fn _ -> flunk() end)
+
+      assert File.read!(Path.join(dir, "commands")) =~
+               "auth session revoke session-#{n} --base-dir #{dir}"
+    end
   end
 
   test "scopes RPC lifetime to the callback, even on nonlocal returns", %{cli: cli, dir: dir} do

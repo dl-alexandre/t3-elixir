@@ -10,6 +10,9 @@ defmodule T3.RPC do
   never persist. `:max_pending` defaults to 128, `:max_message_bytes` to 16 MiB and
   `:max_queued_chunks` to 64.
 
+  Invalid JSON inputs to requests or replies return a configuration error
+  with `code: :invalid_json`. Other pending operations remain connected.
+
   Obtain a route-bound ticket with an environment HTTP credential:
 
       http = T3.HTTP.new(base_url: "http://127.0.0.1:3773", token: environment_token)
@@ -293,25 +296,6 @@ defmodule T3.RPC do
            is_binary(method) do
         id = to_string(state.next_id)
 
-        entry = %{
-          kind: kind,
-          from: from,
-          owner: owner,
-          monitor: Process.monitor(owner),
-          timer:
-            if(timeout == :infinity,
-              do: nil,
-              else: Process.send_after(self(), {:deadline, id}, timeout)
-            ),
-          # Subscription delivery state: `outstanding` marks a chunk delivered to
-          # the owner and not yet acknowledged; `queue` holds later chunks in
-          # arrival order; `exit` holds a server result until the queue drains.
-          outstanding: false,
-          queue: :queue.new(),
-          queued: 0,
-          exit: nil
-        }
-
         frame = %{
           "_tag" => "Request",
           "id" => id,
@@ -320,21 +304,9 @@ defmodule T3.RPC do
           "headers" => Keyword.get(opts, :headers, [])
         }
 
-        case send_frame(state, frame) do
-          {:ok, state} ->
-            state = %{
-              state
-              | pending: Map.put(state.pending, id, entry),
-                next_id: state.next_id + 1
-            }
-
-            if kind == :subscribe, do: {:reply, {:ok, id}, state}, else: {:noreply, state}
-
-          {:error, state} ->
-            cleanup(entry)
-
-            {:stop, :normal, error(:transport, "RPC send failed"),
-             fail_all(state, :transport, "RPC send failed")}
+        case encode_frame(frame) do
+          {:ok, encoded} -> send_request(state, encoded, id, kind, from, owner, timeout)
+          :invalid_json -> {:reply, encoding_error(), state}
         end
       else
         {:reply, error(:configuration, "invalid RPC request timeout, owner, or method"), state}
@@ -372,9 +344,14 @@ defmodule T3.RPC do
 
   def handle_call({:respond, id, exit}, _from, state) do
     if MapSet.member?(state.incoming, id) do
-      case send_frame(state, %{"_tag" => "Exit", "requestId" => id, "exit" => exit}) do
-        {:ok, state} ->
-          {:reply, :ok, %{state | incoming: MapSet.delete(state.incoming, id)}}
+      frame = %{"_tag" => "Exit", "requestId" => id, "exit" => exit}
+
+      with {:ok, encoded} <- encode_frame(frame),
+           {:ok, state} <- send_ws(state, {:text, encoded}) do
+        {:reply, :ok, %{state | incoming: MapSet.delete(state.incoming, id)}}
+      else
+        :invalid_json ->
+          {:reply, encoding_error(), state}
 
         {:error, state} ->
           {:stop, :normal, error(:transport, "RPC reply failed"),
@@ -687,6 +664,7 @@ defmodule T3.RPC do
   end
 
   # A request the server already finished needs no Interrupt.
+  defp interrupt(state, _id, nil), do: {:ok, state}
   defp interrupt(state, _id, %{exit: {_, _}}), do: {:ok, state}
   defp interrupt(state, id, _entry), do: send_frame(state, interrupt_frame(id))
 
@@ -712,11 +690,52 @@ defmodule T3.RPC do
     %{state | pending: %{}}
   end
 
-  defp send_frame(state, frame) do
-    send_ws(state, {:text, JSON.encode!(frame)})
-  rescue
-    _ in [Protocol.UndefinedError, ArgumentError] -> {:error, state}
+  defp send_request(state, encoded, id, kind, from, owner, timeout) do
+    entry = %{
+      kind: kind,
+      from: from,
+      owner: owner,
+      monitor: Process.monitor(owner),
+      timer:
+        if(timeout == :infinity,
+          do: nil,
+          else: Process.send_after(self(), {:deadline, id}, timeout)
+        ),
+      # Subscription delivery state: `outstanding` marks a chunk delivered to
+      # the owner and not yet acknowledged; `queue` holds later chunks in
+      # arrival order; `exit` holds a server result until the queue drains.
+      outstanding: false,
+      queue: :queue.new(),
+      queued: 0,
+      exit: nil
+    }
+
+    case send_ws(state, {:text, encoded}) do
+      {:ok, state} ->
+        state = %{state | pending: Map.put(state.pending, id, entry), next_id: state.next_id + 1}
+        if kind == :subscribe, do: {:reply, {:ok, id}, state}, else: {:noreply, state}
+
+      {:error, state} ->
+        cleanup(entry)
+
+        {:stop, :normal, error(:transport, "RPC send failed"),
+         fail_all(state, :transport, "RPC send failed")}
+    end
   end
+
+  # User-supplied requests and responses must encode before changing any
+  # connection state. Do not expose the invalid value or the encoder exception.
+  defp encode_frame(frame) do
+    {:ok, JSON.encode!(frame)}
+  rescue
+    _ -> :invalid_json
+  end
+
+  defp encoding_error,
+    do: error(:configuration, "RPC frame cannot be encoded as JSON", :invalid_json)
+
+  # Protocol control frames contain only SDK-generated values and decoded IDs.
+  defp send_frame(state, frame), do: send_ws(state, {:text, JSON.encode!(frame)})
 
   defp send_ws(state, frame) do
     with {:ok, ws, data} <- Mint.WebSocket.encode(state.ws, frame),

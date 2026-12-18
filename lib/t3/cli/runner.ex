@@ -14,7 +14,7 @@ defmodule T3.CLI.Runner do
 
     external_opts = [
       env: Enum.reject(client.env, &is_nil(elem(&1, 1))),
-      stderr: :redirect_to_stdout
+      stderr: if(opts[:stderr] == :discard, do: :disable, else: :redirect_to_stdout)
     ]
 
     unset = for {key, nil} <- client.env, do: key

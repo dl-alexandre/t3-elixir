@@ -54,7 +54,8 @@ defmodule T3.Shell do
   readiness flags. Unknown thread fields are dropped. This is not redaction.
 
   This view supports further sparse merges for those consumers. Compact again
-  after merging to prune new fields. Keep the original catalog if you need
+  after merging to prune new fields. Repeating a row with dropped fields can
+  emit an extra put even when the board is unchanged. Keep the original catalog if you need
   full change records, other fields or a durable copy for future SDK versions.
   """
   @spec compact(t(), :board) :: t()

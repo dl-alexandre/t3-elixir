@@ -84,16 +84,19 @@ defmodule T3.Thread do
   """
   @spec hosted_url(String.t(), String.t(), String.t()) :: String.t()
   def hosted_url(origin, environment_id, thread_id) do
-    unless is_binary(origin) and String.valid?(origin) and
-             match?({:ok, %URI{port: port}} when port in 1..65_535, URI.new(origin)) and
-             not String.contains?(origin, "%"),
-           do: raise(ArgumentError, "invalid hosted origin")
-
-    T3.HTTP.new(base_url: origin).base_url <> path(environment_id, thread_id)
+    with true <- is_binary(origin) and String.valid?(origin) and not String.contains?(origin, "%"),
+         {:ok, %URI{host: host, port: port} = uri} when is_binary(host) and port in 1..65_535 <-
+           URI.new(origin) do
+      canonical = URI.to_string(%{uri | host: String.downcase(host, :ascii)})
+      T3.HTTP.new(base_url: canonical).base_url <> path(environment_id, thread_id)
+    else
+      _ -> raise ArgumentError, "invalid hosted origin"
+    end
   end
 
   defp segment(id) do
-    unless is_binary(id) and String.valid?(id) and String.trim(id) != "" and id not in [".", ".."] and
+    unless is_binary(id) and String.valid?(id) and String.trim(id) == id and
+             id not in ["", ".", ".."] and
              not String.match?(id, ~r/\p{Cc}/u),
            do: raise(ArgumentError, "invalid hosted link ID")
 

@@ -146,10 +146,11 @@ defmodule T3.RPC.Reader do
     end
   end
 
-  # Health checks repeat after reconnect. Never dispatch a thread command as a probe.
-  defp validate_health_check!({method, _})
-       when method in ~w(orchestration.dispatchCommand orchestration.launchThread
-                         orchestration.forceStopThread orchestration.stopWorkflow) do
+  # All automatic paths must reject the same native commands.
+  @commands ~w(orchestration.dispatchCommand orchestration.launchThread
+               orchestration.forceStopThread orchestration.stopWorkflow)
+
+  defp validate_health_check!({method, _}) when method in @commands do
     raise ArgumentError, "expected a read-only :health_check"
   end
 
@@ -515,11 +516,7 @@ defmodule T3.RPC.Reader do
 
   defp valid_stream?(_), do: false
 
-  # These command endpoints must never be replayed on reconnect or health ticks.
-  defp readable?(method),
-    do:
-      is_binary(method) and
-        method not in ["orchestration.launchThread", "orchestration.dispatchCommand"]
+  defp readable?(method), do: is_binary(method) and method not in @commands
 
   defp valid_health?(nil), do: true
   defp valid_health?({method, payload}), do: readable?(method) and is_map(payload)

@@ -158,6 +158,36 @@ defmodule T3.RPCTest do
     assert {:ok, 42} = RPC.call(pid, "echo", 42)
   end
 
+  test "invalid JSON cannot disconnect a pending call or subscription", %{url: url} do
+    pid = rpc(url, max_pending: 3)
+    task = Task.async(fn -> RPC.call(pid, "hold") end)
+    assert_receive {:rpc_frame, socket, %{"tag" => "hold", "id" => id}}
+    {:ok, sub} = RPC.subscribe(pid, "stream")
+    assert_receive {:t3_rpc, ^sub, {:chunk, [1, 2]}}
+
+    for bad <- [{"private", 1}, <<255>>, %{"items" => [self()]}] do
+      assert {:error, %Error{kind: :configuration, code: :invalid_json} = error} =
+               RPC.call(pid, "echo", bad)
+
+      refute inspect(error) =~ "private"
+      assert {:error, %Error{kind: :configuration}} = RPC.subscribe(pid, "bad", bad)
+      assert {:error, %Error{kind: :configuration}} = RPC.Methods.server_get_config(pid, bad)
+    end
+
+    assert :ok = RPC.ack(pid, sub)
+    assert_receive {:t3_rpc, ^sub, {:done, "finished"}}
+
+    send(
+      socket,
+      {:push,
+       %{"_tag" => "Exit", "requestId" => id, "exit" => %{"_tag" => "Success", "value" => 42}}}
+    )
+
+    assert Task.await(task) == {:ok, 42}
+    assert {:ok, "usable"} = RPC.call(pid, "echo", "usable")
+    refute_received {:rpc_frame, _, %{"tag" => "bad"}}
+  end
+
   test "ticket authentication stays in upgrade and connection status is redacted", %{url: url} do
     pid = rpc(url, token: nil, ticket: "synthetic-ticket")
     assert_receive {:rpc_upgrade, %{"wsTicket" => "synthetic-ticket"}, headers}
@@ -363,6 +393,41 @@ defmodule T3.RPCTest do
                    "dispatchMode" => expected
                  }
         end
+      end
+    end
+
+    test "settlement sends an unambiguous UTC timestamp", %{url: url} do
+      pid = rpc(url)
+
+      invoke = fn ->
+        Thread.settle(pid, "t", command_id: "s", settled_at: "2026-01-01 10:00:00.123+02:00")
+      end
+
+      {payload, {:ok, _}} =
+        command_reply(invoke, "orchestration.dispatchCommand", %{"sequence" => 0})
+
+      assert payload["settledAt"] == "2026-01-01T08:00:00.123Z"
+
+      for bad <- [nil, "2026-01-01T10:00:00", "invalid"] do
+        assert {:error, %Error{code: :invalid_command}} =
+                 Thread.settle(pid, "t", command_id: "s", settled_at: bad)
+      end
+    end
+
+    test "writes on an already closed local connection report that nothing was sent", %{url: url} do
+      pid = rpc(url)
+      monitor = Process.monitor(pid)
+      :ok = RPC.close(pid)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      for target <- [pid, :unregistered_t3_test_connection] do
+        assert {:error, %Error{kind: :closed, code: :not_sent}} = Thread.launch(target, @launch)
+
+        assert {:error, %Error{kind: :closed, code: :not_sent}} =
+                 Thread.settle(target, "t", command_id: "s")
+
+        assert {:error, %Error{kind: :closed, code: :not_sent}} =
+                 Thread.dispatch(target, "t", "hello", @dispatch)
       end
     end
 
@@ -595,6 +660,9 @@ defmodule T3.RPCTest do
 
     assert_receive {:t3_rpc_request, ^pid, "from-server", "client.prompt",
                     %{"question" => "hello"}}
+
+    assert {:error, %Error{kind: :configuration, code: :invalid_json}} =
+             RPC.respond(pid, "from-server", {:ok, <<255>>})
 
     assert :ok = RPC.respond(pid, "from-server", {:ok, "answer"})
 

@@ -26,14 +26,15 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 
 ## Installation
 
-Add the Hex dependency to your Mix project.
+The latest published release is 0.6.1. Add the Hex dependency to your Mix project.
 
 ```elixir
 {:t3, "~> 0.6.1"}
 ```
 
 For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.6.1"}`.
-Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
+To try the unreleased 0.6.3 examples, use
+`{:t3, path: "/path/to/t3-elixir"}` with this checkout.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
 Mint.WebSocket for WebSocket framing, Multipart for uploads, Exile for subprocess IO/lifecycle, and ExDoc

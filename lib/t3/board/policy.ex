@@ -8,6 +8,10 @@ defmodule T3.Board.Policy do
     turns = Keyword.get(opts, :provider_turns, true)
     runs = Keyword.get(opts, :run_selection, :all)
     activity = Keyword.get(opts, :activity_timestamp, :latest)
+    length = Keyword.get(opts, :snippet_length, 160)
+
+    unless is_integer(length) and length >= 0,
+      do: raise(ArgumentError, "expected :snippet_length to be a non-negative integer")
 
     unless roles == :all or (is_list(roles) and Enum.all?(roles, &is_binary/1)),
       do: raise(ArgumentError, "expected :message_roles to be :all or a list of role strings")
@@ -22,7 +26,7 @@ defmodule T3.Board.Policy do
       latest: runs == :latest,
       turns: turns and runs == :all,
       completed: activity == :completed_or_requested,
-      snippet_length: Keyword.get(opts, :snippet_length, 160)
+      snippet_length: length
     }
   end
 

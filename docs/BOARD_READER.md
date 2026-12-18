@@ -257,7 +257,9 @@ timing in the application. Drain or reconcile pending data before switching
 generations. Use `T3.RPC.Stream.signals(values)` on the original chunk for
 zero-based positions of `:thread_snapshot`, `:shell_snapshot`,
 `:project_enrichment`, `:snapshot_required` and `:synchronized`. Reset
-readiness on reconnect. A replay can synchronize with no snapshot and
+readiness on reconnect. A bare catch-up projection for a live thread also
+signals `:thread_snapshot`. A deleted thread cannot establish readiness.
+A replay can synchronize with no snapshot and
 neither event guarantees coverage of threads outside the requested filters.
 
 Replace manual thread field trimming with a board view after each merge.
@@ -272,7 +274,9 @@ This view preserves all project records, cursor and readiness state, nested
 request and task data including `awaited`, run identifiers, model options
 and lineage. Reuse it for subsequent sparse merges when only the board and
 SDK interpretation helpers consume those rows. The view drops other thread
-fields. Keep a full catalog for general-purpose mirrors and durable replay.
+fields. If a redelivered row includes a dropped field, the next merge can
+emit an extra `:put` even when the board view stays the same. Keep a full
+catalog for general-purpose mirrors and durable replay.
 Compaction does not redact sensitive data.
 
 ## Supervise threads across hosts

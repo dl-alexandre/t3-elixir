@@ -41,9 +41,10 @@ T3.Thread.hosted_url("https://app.example", "env-1", "thread:a/b%3A1")
 
 Both IDs are encoded as individual segments of the
 [hosted T3 route](https://github.com/pingdotgg/t3code/blob/d8a52dda31d8e2fe65b183cc97d1e4457d9c2396/packages/shared/src/threadLinks.ts#L153-L164).
-Provide original IDs. The origin must use HTTPS or loopback HTTP without a
-path prefix, credentials, query or fragment. Application-specific embedded
-views may have their own routes.
+Provide original IDs without leading or trailing whitespace. The origin
+must use HTTPS or loopback HTTP without a path prefix, credentials, query
+or fragment. The helper lowercases the host and removes default ports.
+Application-specific embedded views may have their own routes.
 
 ## Native thread commands
 
@@ -95,13 +96,22 @@ T3.RPC.Thread.settle(rpc, thread_id,
 )
 ```
 
+An optional `:settled_at` ISO 8601 timestamp must include an offset or
+`Z`. The SDK sends the equivalent UTC timestamp.
+
 Dispatch and settlement return `{:ok, %{"sequence" => sequence}}`. This
 receipt provides no independent target or run identity. Read the projection
 to verify resulting state. A command is sent at most once per helper call.
-After a timeout, disconnect, interrupted command or invalid reply, a `T3.Error` with
-`code: :outcome_unknown` means execution is uncertain. Reconcile before
-any manual retry. Never use a new ID to resolve uncertainty. Server
-rejections retain their original RPC details, which may be sensitive.
+
+- `code: :not_sent` means the connection was already unavailable before
+  the helper attempted the command.
+- `code: :outcome_unknown` means execution is uncertain after a timeout,
+  disconnect, interruption or invalid reply. Reconcile before any manual
+  retry. Never use a new ID to resolve uncertainty.
+- A server-reported failure can follow partial changes during launch.
+  Check the target thread before retrying. The original RPC details can
+  contain sensitive data.
+
 The existing MCP run helpers and raw RPC methods remain available.
 
 ## Start a run and wait for its outcome

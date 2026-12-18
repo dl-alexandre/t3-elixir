@@ -9,8 +9,10 @@ defmodule T3.RPC.Thread do
   These functions do not authorize operations or select a host or provider.
 
   Returns the original string-keyed success map. Invalid local arguments return
-  a configuration error. Server failures retain their RPC details. A lost or
-  malformed reply carries `code: :outcome_unknown`. Details can be sensitive.
+  a configuration error. An already absent local connection returns
+  `code: :not_sent`. A lost or malformed reply carries `code: :outcome_unknown`.
+  Typed failures retain their RPC details. A launch can fail after state
+  has changed. Check the thread before retrying. Details can be sensitive.
   Use `T3.RPC.Methods` for advanced payloads outside this subset.
   """
   alias T3.Error
@@ -74,8 +76,13 @@ defmodule T3.RPC.Thread do
     if valid_launch?(opts) do
       payload = wire_fields(%{"commandId" => opts[:command_id]}, opts, @launch_fields)
 
-      Methods.orchestration_launch_thread(rpc, payload, Keyword.take(opts, [:timeout]))
-      |> verify(&launch_result?(&1, payload))
+      write(
+        rpc,
+        &Methods.orchestration_launch_thread/3,
+        payload,
+        opts,
+        &launch_result?(&1, payload)
+      )
     else
       invalid(:launch)
     end
@@ -131,13 +138,13 @@ defmodule T3.RPC.Thread do
   @doc """
   Explicitly settle a thread with a stable `:command_id`. Pass
   `:expected_latest_run_id` to guard against a changed run and optionally
-  `:settled_at` as an ISO 8601 instant. The reply confirms only a sequence.
+  `:settled_at` as an ISO 8601 instant, sent in UTC. The reply confirms only a sequence.
   """
   @spec settle(GenServer.server(), String.t(), [settle_option()]) :: result()
   def settle(rpc, thread_id, opts) do
-    if valid?(opts, [:expected_latest_run_id, :settled_at]) and id?(thread_id) and
-         optional?(opts, :expected_latest_run_id, &id?/1) and
-         optional?(opts, :settled_at, &instant?/1) do
+    with true <- valid?(opts, [:expected_latest_run_id, :settled_at]) and id?(thread_id),
+         true <- optional?(opts, :expected_latest_run_id, &id?/1),
+         {:ok, opts} <- normalize_settled_at(opts) do
       payload =
         %{"type" => "thread.settle", "threadId" => thread_id, "commandId" => opts[:command_id]}
         |> wire_fields(opts,
@@ -147,15 +154,42 @@ defmodule T3.RPC.Thread do
 
       command(rpc, payload, opts)
     else
-      invalid(:settle)
+      _ -> invalid(:settle)
+    end
+  end
+
+  defp normalize_settled_at(opts) do
+    case Keyword.fetch(opts, :settled_at) do
+      :error ->
+        {:ok, opts}
+
+      {:ok, time} when is_binary(time) ->
+        with {:ok, instant, _} <- DateTime.from_iso8601(time) do
+          {:ok, Keyword.put(opts, :settled_at, DateTime.to_iso8601(instant))}
+        end
+
+      _ ->
+        :error
     end
   end
 
   defp command(rpc, payload, opts) do
-    Methods.orchestration_dispatch_command(rpc, payload, Keyword.take(opts, [:timeout]))
-    |> verify(fn reply ->
+    write(rpc, &Methods.orchestration_dispatch_command/3, payload, opts, fn reply ->
       sequence?(reply) and Map.get(reply, "threadId", payload["threadId"]) == payload["threadId"]
     end)
+  end
+
+  # Only absence observed before invoking the transport proves no send.
+  # A concurrent exit or a lost reply remains ambiguous.
+  defp write(rpc, method, payload, opts, validator) do
+    target = GenServer.whereis(rpc)
+
+    if is_nil(target) or
+         (is_pid(target) and node(target) == node() and not Process.alive?(target)) do
+      {:error, %Error{kind: :closed, code: :not_sent, message: "RPC connection is closed"}}
+    else
+      method.(target, payload, Keyword.take(opts, [:timeout])) |> verify(validator)
+    end
   end
 
   defp dispatch_mode(mode) when mode in [:defer_start, :queue_after_active, :start_immediately],
@@ -182,7 +216,6 @@ defmodule T3.RPC.Thread do
 
   defp id?(id), do: text?(id) and id == String.trim(id)
   defp text?(s), do: is_binary(s) and String.valid?(s) and String.trim(s) != ""
-  defp instant?(s), do: text?(s) and match?({:ok, _, _}, DateTime.from_iso8601(s))
   defp model?(%{"instanceId" => instance, "model" => model}), do: id?(instance) and id?(model)
   defp model?(_), do: false
   defp workspace?(%{"type" => "root"}), do: true

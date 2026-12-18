@@ -63,6 +63,17 @@ defmodule T3.ReaderFixture.Socket do
           }
         })
 
+      %{
+        "tag" => "orchestration.subscribeThread",
+        "payload" => %{"threadId" => "manual"},
+        "id" => id
+      } ->
+        push(owner, %{
+          "_tag" => "Chunk",
+          "requestId" => id,
+          "values" => [%{"kind" => "snapshot", "snapshotSequence" => 5}]
+        })
+
       # Like the live server on a fresh thread subscription: the snapshot and the
       # `synchronized` completion marker (and here one event) arrive as separate
       # frames without waiting for an Ack.
@@ -158,9 +169,7 @@ defmodule T3.RPC.ReaderTest do
     end
   end
 
-  test "times credential delay, connection, setup and the first accepted replay marker", %{
-    url: url
-  } do
+  defp track_timing do
     ref = make_ref()
 
     :ok =
@@ -172,6 +181,12 @@ defmodule T3.RPC.ReaderTest do
       )
 
     on_exit(fn -> :telemetry.detach(ref) end)
+  end
+
+  test "times credential delay, connection, setup and the first accepted replay marker", %{
+    url: url
+  } do
+    track_timing()
     owner = self()
 
     spec =
@@ -226,18 +241,38 @@ defmodule T3.RPC.ReaderTest do
     refute_receive {:timing, ^reader, _, _}
   end
 
-  test "reports failed connections without the endpoint or reason", %{url: url} do
-    ref = make_ref()
+  test "thread synchronization timing restarts after a disconnect before the marker", %{url: url} do
+    track_timing()
 
-    :ok =
-      :telemetry.attach(
-        ref,
-        [:t3, :rpc, :reader, :timing],
-        &T3.TelemetryTestHandler.timing/4,
-        self()
+    reader =
+      start_supervised!(
+        T3.Thread.subscription_spec("manual",
+          connect: fn -> {:ok, [url: url]} end,
+          on_event: forward_events(),
+          min_backoff: 5
+        )
       )
 
-    on_exit(fn -> :telemetry.detach(ref) end)
+    assert_receive {:reader_wire, first, %{"_tag" => "Ack"}}
+    send(first, :disconnect)
+
+    assert_receive {:timing, ^reader, %{duration: elapsed},
+                    %{stage: :synchronize, stream: :thread, outcome: :error}}
+
+    assert elapsed >= 0
+    assert_receive {:reader_wire, second, %{"_tag" => "Ack", "requestId" => id}}
+    assert second != first
+    send(second, {:chunk, id, [%{"kind" => "synchronized"}]})
+    assert_receive {:reader_wire, ^second, %{"_tag" => "Ack", "requestId" => ^id}}
+
+    assert_receive {:timing, ^reader, %{duration: _},
+                    %{stage: :synchronize, stream: :thread, outcome: :ok}}
+
+    refute_received {:timing, ^reader, _, %{stage: :synchronize}}
+  end
+
+  test "reports failed connections without the endpoint or reason", %{url: url} do
+    track_timing()
 
     spec =
       T3.Shell.subscription_spec(
@@ -252,7 +287,8 @@ defmodule T3.RPC.ReaderTest do
   end
 
   test "readers reject native writes on every automatic replay path", %{url: url} do
-    for method <- ["orchestration.launchThread", "orchestration.dispatchCommand"],
+    for method <- ~w(orchestration.launchThread orchestration.dispatchCommand
+                     orchestration.forceStopThread orchestration.stopWorkflow),
         path <- [
           [streams: [%{key: :bad, method: method}]],
           [streams: [%{key: :bad, method: "watch", catch_up: {method, %{}}}]],
