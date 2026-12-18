@@ -29,12 +29,11 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 Add the Hex dependency to your Mix project.
 
 ```elixir
-{:t3, "~> 0.6.3"}
+{:t3, "~> 0.6.4"}
 ```
 
-For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.6.3"}`.
+For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.6.4"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
-Use the local checkout for the unreleased 0.6.4 examples below.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
 Mint.WebSocket for WebSocket framing, Multipart for uploads, Exile for subprocess IO/lifecycle, and ExDoc

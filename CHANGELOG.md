@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.4 — Unreleased
+## 0.6.4 — 2026-12-18
 
 - Keep separate shell and detail observations with `T3.Board.project/2`.
   Use `reconcile/2` to select run and message evidence independently.
