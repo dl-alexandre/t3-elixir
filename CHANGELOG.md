@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.2 — Unreleased
+## 0.5.2 — 2026-12-17
 
 - Read a bounded thread projection by ID with `T3.Thread.projection/3`.
   The helper checks the returned identity and leaves the RPC connection open.
