@@ -119,6 +119,8 @@ defmodule T3.BoardBufferTest do
 
     assert T3.RPC.Stream.signals([%{"kind" => "snapshot", "snapshot" => %{"threads" => nil}}]) ==
              []
+
+    assert T3.RPC.Stream.signals([put_in(detail, ["projection", "thread", "id"], "  ")]) == []
   end
 
   test "seeded sequences preserve arbitrary prior caches, flush boundaries and future edits for all policies" do
@@ -229,6 +231,54 @@ defmodule T3.BoardBufferTest do
     for inputs <- [projection, events, shell] do
       row = Board.apply(%{}, inputs, opts)[{:local, "t"}]
       assert {row.last_turn_at, row.state} == {@early, "running"}
+    end
+  end
+
+  test "a sparse run change cannot inherit the last run's completion through the shell" do
+    old = %{
+      "id" => "t",
+      "status" => "completed",
+      "latestRunId" => "r1",
+      "latestRunRequestedAt" => @created,
+      "latestRunStartedAt" => @created,
+      "latestRunCompletedAt" => @early
+    }
+
+    patch = %{
+      "kind" => "thread.updated",
+      "thread" => %{
+        "id" => "t",
+        "latestRunId" => "r2",
+        "status" => "running",
+        "latestRunRequestedAt" => @late
+      }
+    }
+
+    values = [%{"threads" => [old]}, patch]
+    {shell, changes} = T3.Shell.apply_with_changes(T3.Shell.new(), values)
+
+    for selection <- [:all, :latest], events <- [values, changes] do
+      opts = [host: :local, activity_timestamp: :completed_or_requested, run_selection: selection]
+      assert Board.apply(%{}, events, opts)[{:local, "t"}].last_turn_at == @late
+    end
+
+    refute Map.has_key?(shell.threads["t"], "latestRunCompletedAt")
+    refute Map.has_key?(shell.threads["t"], "latestRunStartedAt")
+  end
+
+  test "excluded times in sparse shell updates do not erase thread detail" do
+    run = %{"id" => "r1", "status" => "running", "requestedAt" => @created}
+    projection = %{"thread" => %{"id" => "t"}, "runs" => [run]}
+
+    activity = %{
+      "kind" => "thread.updated",
+      "thread" => %{"id" => "t", "activityRunStartedAt" => @late}
+    }
+
+    for policy <- [[run_selection: :latest], [activity_timestamp: :completed_or_requested]] do
+      opts = @opts ++ policy
+      rows = Board.apply(%{}, [projection, activity], opts)
+      assert rows[{:local, "t"}].last_turn_at == @created
     end
   end
 

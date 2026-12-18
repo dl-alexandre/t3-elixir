@@ -104,13 +104,15 @@ defmodule T3.Shell.Reducer do
         previous
       end
 
-    # Do not let a stale request reappear when a subsequent run starts.
+    # A new latest run cannot inherit the previous run's request or timestamps.
+    # The activity run can be a different, concurrently active run.
     previous =
       cond do
         Map.has_key?(patch, "latestRunId") and patch["latestRunId"] != previous["latestRunId"] ->
           Map.drop(
             previous,
-            ~w(pendingRuntimeRequest pendingRequestCount latestRunBackgroundWake)
+            ~w(pendingRuntimeRequest pendingRequestCount latestRunBackgroundWake
+               latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
           )
 
         Map.has_key?(patch, "pendingRuntimeRequest") ->

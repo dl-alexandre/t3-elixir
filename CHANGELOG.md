@@ -7,6 +7,8 @@
   explicitly. Inspect original stream boundaries with `T3.RPC.Stream.signals/1`.
 - Filter message roles, provider turns, runs and activity timestamps with
   opt-in board options. Keep a smaller shell view with `T3.Shell.compact/2`.
+  Sparse shell updates switching to a different latest run now discard
+  the previous run's timestamps.
 - Open a one-shot local connection with `T3.LocalAuth.with_rpc/2`. Observe
   cleanup failures and separate reader timings for credential acquisition,
   connection, subscription setup and synchronization.

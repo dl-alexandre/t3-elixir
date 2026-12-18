@@ -222,7 +222,11 @@ defmodule T3.Board do
   defp operations(%{"kind" => "event", "event" => event}, opts), do: event(event, opts)
   defp operations(_, _opts), do: []
 
-  @shell_times ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt activityRunStartedAt)
+  @latest_run_times ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
+
+  defp shell_times(%{completed: true}), do: ~w(latestRunRequestedAt latestRunCompletedAt)
+  defp shell_times(%{latest: true}), do: @latest_run_times
+  defp shell_times(_), do: ["activityRunStartedAt" | @latest_run_times]
 
   defp shell_row(%{"id" => _} = thread, opts, previous) do
     case thread_patch(thread) do
@@ -236,8 +240,8 @@ defmodule T3.Board do
         archived = Event.archived(thread, previous.state == "archived")
 
         # Keep each timestamp so clearing one can reveal the next latest.
-        changed = Map.take(thread, @shell_times)
-        reset = opts.latest and run.id != get_in(old, [:run, :id])
+        changed = Map.take(thread, shell_times(opts))
+        reset = (opts.latest or opts.completed) and run.id != get_in(old, [:run, :id])
         prior = if reset, do: %{}, else: Map.get(old, :shell_times, %{})
         times = Map.merge(prior, changed)
 
@@ -245,7 +249,6 @@ defmodule T3.Board do
           cond do
             not reset and map_size(changed) == 0 -> previous.last_turn_at
             opts.completed -> times["latestRunCompletedAt"] || times["latestRunRequestedAt"]
-            opts.latest -> latest(Map.values(Map.delete(times, "activityRunStartedAt")))
             true -> latest(Map.values(times))
           end
 

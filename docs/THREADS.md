@@ -69,7 +69,9 @@ T3.RPC.Thread.launch(rpc,
 Launch returns the original map with `"threadId"`, `"projection"`,
 `"resumed"` and an optional `"sequence"`. An optional `:initial_message`
 map takes `"messageId"`, `"text"` and `"attachments"`. Use a separate
-dispatch when you need an explicit delivery mode.
+dispatch when you need an explicit delivery mode. Use string keys throughout
+nested maps, including attachments and model options. The SDK rejects atom
+keys to prevent multiple fields from encoding to the same JSON name.
 
 ```elixir
 T3.RPC.Thread.dispatch(rpc, thread_id, text,
@@ -96,7 +98,7 @@ T3.RPC.Thread.settle(rpc, thread_id,
 Dispatch and settlement return `{:ok, %{"sequence" => sequence}}`. This
 receipt provides no independent target or run identity. Read the projection
 to verify resulting state. A command is sent at most once per helper call.
-After a timeout, disconnect or invalid reply, a `T3.Error` with
+After a timeout, disconnect, interrupted command or invalid reply, a `T3.Error` with
 `code: :outcome_unknown` means execution is uncertain. Reconcile before
 any manual retry. Never use a new ID to resolve uncertainty. Server
 rejections retain their original RPC details, which may be sensitive.

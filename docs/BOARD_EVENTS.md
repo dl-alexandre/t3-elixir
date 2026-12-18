@@ -152,6 +152,9 @@ run can advance activity while leaving the selected state alone.
 - `activity_timestamp: :completed_or_requested` uses each eligible record's
   completion time or its request time. A record with neither contributes
   no time. Shell summaries can supply only the timestamps they contain.
+  When `latestRunId` changes, the shell drops the old run's request, start
+  and completion times before applying the new fields. A sparse update
+  for the same run retains omitted times.
 
 ## Live read-only probe
 

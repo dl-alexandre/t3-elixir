@@ -36,8 +36,8 @@ defmodule T3.RPC.Stream do
       :other ->
         case item do
           %{"kind" => "snapshot", "projection" => %{"thread" => %{"id" => id}}}
-          when is_binary(id) and id != "" ->
-            :thread_snapshot
+          when is_binary(id) ->
+            if String.trim(id) != "", do: :thread_snapshot
 
           _ ->
             nil

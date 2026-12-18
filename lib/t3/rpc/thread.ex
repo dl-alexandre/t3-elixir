@@ -64,8 +64,8 @@ defmodule T3.RPC.Thread do
 
   @doc """
   Launch a thread. Requires command and project IDs, title, model selection,
-  runtime mode, interaction mode and workspace strategy. Nested maps use wire
-  keys. An optional initial message must include a stable `"messageId"`,
+  runtime mode, interaction mode and workspace strategy. Nested values must
+  be JSON data with string keys. An optional initial message must include a stable `"messageId"`,
   `"text"` and `"attachments"`. Reuse requires an explicit thread ID.
   Checks the returned thread, projection and any reported project ID.
   """
@@ -83,7 +83,8 @@ defmodule T3.RPC.Thread do
 
   defp valid_launch?(opts) do
     valid?(opts, Keyword.keys(@launch_fields)) and id?(opts[:project_id]) and text?(opts[:title]) and
-      model?(opts[:model_selection]) and workspace?(opts[:workspace_strategy]) and
+      model?(opts[:model_selection]) and json?(opts[:model_selection]) and
+      workspace?(opts[:workspace_strategy]) and json?(opts[:workspace_strategy]) and
       opts[:runtime_mode] in ~w(approval-required auto-accept-edits auto full-access) and
       opts[:interaction_mode] in ~w(default plan) and
       optional?(opts, :thread_id, &id?/1) and
@@ -189,12 +190,22 @@ defmodule T3.RPC.Thread do
   defp workspace?(%{"type" => "existing_worktree", "worktreePath" => path}), do: id?(path)
   defp workspace?(_), do: false
 
-  defp message?(%{"messageId" => id, "text" => text, "attachments" => attachments}) do
-    id?(id) and is_binary(text) and String.valid?(text) and is_list(attachments) and
-      Enum.all?(attachments, &is_map/1) and (text?(text) or attachments != [])
+  defp message?(%{"messageId" => id, "text" => text, "attachments" => attachments} = message) do
+    id?(id) and is_binary(text) and is_list(attachments) and
+      Enum.all?(attachments, &is_map/1) and (text?(text) or attachments != []) and json?(message)
   end
 
   defp message?(_), do: false
+
+  # An atom and a binary can encode as the same JSON key. Reject aliases
+  # before a different value from the one validated above can reach the wire.
+  defp json?(value) when is_map(value) and not is_struct(value) do
+    Enum.all?(value, fn {key, item} -> is_binary(key) and String.valid?(key) and json?(item) end)
+  end
+
+  defp json?(value) when is_list(value), do: Enum.all?(value, &json?/1)
+  defp json?(value) when is_binary(value), do: String.valid?(value)
+  defp json?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 
   defp launch_result?(
          %{
@@ -221,8 +232,16 @@ defmodule T3.RPC.Thread do
        when kind in [:timeout, :transport, :closed, :protocol],
        do: unknown(kind, error)
 
-  defp verify({:error, %Error{kind: :rpc, details: %{"_tag" => "Defect"}} = error}, _),
-    do: unknown(:rpc, error)
+  # A single declared failure is a server response. Defects, interruptions
+  # and malformed or mixed causes give no reliable indication of commitment.
+  defp verify(
+         {:error, %Error{kind: :rpc, details: [%{"_tag" => "Fail", "error" => %{"_tag" => tag}}]}} =
+           result,
+         _
+       )
+       when is_binary(tag) and tag != "", do: result
+
+  defp verify({:error, %Error{kind: :rpc} = error}, _), do: unknown(:rpc, error)
 
   defp verify(result, _), do: result
 

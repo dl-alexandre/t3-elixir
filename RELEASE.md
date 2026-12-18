@@ -8,8 +8,8 @@ credentials, T3 tokens or live-environment configuration.
 
 ## Board buffering and native commands (0.6.3)
 
-All 211 tests passed on macOS with Elixir 1.20.5 and OTP 29.1.2, including
-six live tests against a disposable server. The 205 offline tests also
+All 214 tests passed on macOS with Elixir 1.20.5 and OTP 29.1.2, including
+six live tests against a disposable server. The 208 offline tests also
 passed locally on Elixir 1.18.4 with OTP 27 and Elixir 1.19.4 with OTP 28.
 
 A local comparison replayed 50,000 synthetic inputs in 1,000 batches across

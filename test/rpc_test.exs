@@ -400,6 +400,29 @@ defmodule T3.RPCTest do
       end
     end
 
+    test "interrupted or malformed replies do not establish a write rejection", %{url: url} do
+      pid = rpc(url)
+      invoke = fn -> Thread.settle(pid, "t", command_id: "settle") end
+
+      for cause <- [
+            nil,
+            [],
+            [%{"_tag" => "Interrupt"}],
+            [%{"_tag" => "Die", "defect" => "private"}],
+            [
+              %{"_tag" => "Fail", "error" => %{"_tag" => "EnvironmentAuthorizationError"}},
+              %{"_tag" => "Die"}
+            ]
+          ] do
+        {_,
+         {:error,
+          %Error{code: :outcome_unknown, details: %Error{kind: :rpc, details: ^cause}} = error}} =
+          command_reply(invoke, "orchestration.dispatchCommand", {:failure, cause})
+
+        refute inspect(error) =~ "private"
+      end
+    end
+
     test "configuration errors never reach the wire", %{url: url} do
       pid = rpc(url)
 
@@ -408,6 +431,17 @@ defmodule T3.RPCTest do
             Keyword.delete(@launch, :command_id),
             Keyword.put(@launch, :project_id, " "),
             Keyword.put(@launch, :initial_message, %{"text" => "private"}),
+            Keyword.put(
+              @launch,
+              :initial_message,
+              Map.put(@launch[:initial_message], :messageId, "other")
+            ),
+            Keyword.put(@launch, :workspace_strategy, %{"type" => "root", type: "worktree"}),
+            Keyword.put(
+              @launch,
+              :model_selection,
+              Map.put(@launch[:model_selection], "options", [self()])
+            ),
             Keyword.put(@launch, :thread_id, nil),
             Keyword.put(@launch, :runtime_mode, "unsafe"),
             [command_id: "extra"] ++ @launch
@@ -424,6 +458,15 @@ defmodule T3.RPCTest do
                Thread.settle(pid, "t", command_id: "c", expected_latest_run_id: nil)
 
       assert {:error, %Error{kind: :configuration}} = Thread.settle(pid, "", command_id: "c")
+
+      assert {:error, %Error{kind: :configuration}} =
+               Thread.dispatch(
+                 pid,
+                 "t",
+                 "private",
+                 Keyword.put(@dispatch, :attachments, [%{"file" => self()}])
+               )
+
       refute_receive {:rpc_frame, _, %{"_tag" => "Request"}}
     end
 
