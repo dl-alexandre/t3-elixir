@@ -68,6 +68,31 @@ defmodule T3.RPC.Reader do
   use GenServer
   alias T3.RPC
 
+  @typedoc "Events delivered by the high-level shell and thread subscriptions."
+  @type subscription_event ::
+          {:chunk, key :: term(), values :: [term()]}
+          | {:status, :connected | :disconnected | {:stopped, %{stage: atom(), reason: atom()}}}
+
+  @typedoc "Common high-level shell and thread subscription options."
+  @type subscription_option ::
+          {:connect, (-> {:ok, keyword()} | {:error, term()})}
+          | {:on_event, (subscription_event() -> :ok | {:error, :busy})}
+          | {:key, term()}
+          | {:name, GenServer.name()}
+          | {:max_reconnects, non_neg_integer() | :infinity}
+          | {:min_backoff, pos_integer()}
+          | {:max_backoff, pos_integer()}
+          | {:jitter, number()}
+          | {:health_check, {String.t(), map()} | nil}
+          | {:health_interval, pos_integer()}
+          | {:health_timeout, pos_integer()}
+          | {:consumer_retry_interval, pos_integer()}
+
+  @typedoc "Checkpoint hooks for a resumable subscription."
+  @type cursor_option ::
+          {:load_cursor, (term() -> T3.RPC.Cursor.t())}
+          | {:save_cursor, (term(), non_neg_integer() -> :ok)}
+
   @doc false
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
@@ -77,6 +102,51 @@ defmodule T3.RPC.Reader do
       do: spec,
       else: Map.put(spec, :restart, :transient)
   end
+
+  @subscription_options [
+    :connect,
+    :on_event,
+    :name,
+    :min_backoff,
+    :max_backoff,
+    :jitter,
+    :health_check,
+    :health_interval,
+    :health_timeout,
+    :consumer_retry_interval,
+    :max_reconnects
+  ]
+
+  # Both high-level subscriptions own the wire stream. Only resumable
+  # subscriptions can consume or persist a cursor.
+  @doc false
+  @spec subscription_options(map(), keyword()) :: {:ok, keyword()} | {:error, T3.Error.t()}
+  def subscription_options(stream, opts) do
+    {key, opts} = Keyword.pop(opts, :key, stream.key)
+    cursors = if Map.get(stream, :resume, false), do: [:load_cursor, :save_cursor], else: []
+
+    opts = Keyword.validate!(opts, cursors ++ @subscription_options)
+    validate_health_check!(opts[:health_check])
+
+    if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
+      {:ok, Keyword.put(opts, :streams, [%{stream | key: key}])}
+    else
+      {:error,
+       %T3.Error{
+         kind: :configuration,
+         message: "subscription requires :connect and :on_event callbacks"
+       }}
+    end
+  end
+
+  # Health checks repeat after reconnect. Never dispatch a thread command as a probe.
+  defp validate_health_check!({method, _})
+       when method in ~w(orchestration.dispatchCommand orchestration.launchThread
+                         orchestration.forceStopThread orchestration.stopWorkflow) do
+    raise ArgumentError, "expected a read-only :health_check"
+  end
+
+  defp validate_health_check!(_), do: :ok
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) do

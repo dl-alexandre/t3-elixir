@@ -165,6 +165,142 @@ defmodule T3.RPCTest do
     assert {:ok, %{}} = RPC.call(pid, "echo")
   end
 
+  describe "T3.Thread.projection/3" do
+    test "uses the caller's connection and returns the matching wire projection", %{url: url} do
+      pid = rpc(url)
+      projection = %{"thread" => %{"id" => "one"}, "runs" => [], "extra" => true}
+
+      assert {:ok, ^projection} =
+               projection_reply(pid, %{"_tag" => "Success", "value" => projection})
+
+      assert {:ok, "still open"} = RPC.call(pid, "echo", "still open")
+    end
+
+    test "rejects a missing or mismatched identity even on a successful exit", %{url: url} do
+      pid = rpc(url)
+
+      for data <- [%{"thread" => %{"id" => "two"}}, %{"thread" => nil}, %{}, nil] do
+        assert {:error, %Error{kind: :protocol, details: ^data} = error} =
+                 projection_reply(pid, %{"_tag" => "Success", "value" => data})
+
+        refute Error.thread_not_found?(error)
+      end
+    end
+
+    test "classifies only a typed missing projection for this thread, keeping the cause", %{
+      url: url
+    } do
+      pid = rpc(url)
+      cause = missing_projection("one")
+
+      assert {:error,
+              %Error{
+                kind: :not_found,
+                code: :thread_not_found,
+                details: %Error{kind: :rpc, details: ^cause} = original
+              } = error} =
+               projection_reply(pid, %{"_tag" => "Failure", "cause" => cause})
+
+      assert Error.thread_not_found?(error)
+      assert Error.thread_not_found?(original)
+      refute inspect(error) =~ "private-response"
+      refute inspect(original) =~ "private-response"
+      refute Exception.message(error) =~ "private-response"
+
+      assert {:error, %Error{kind: :protocol} = other} =
+               projection_reply(pid, %{"_tag" => "Failure", "cause" => missing_projection("two")})
+
+      refute Error.thread_not_found?(other)
+    end
+
+    test "never guesses absence from generic, ambiguous or unrelated failures", %{url: url} do
+      pid = rpc(url)
+      [failure] = missing_projection("one")
+      auth = put_in(failure, ["error", "_tag"], "EnvironmentAuthorizationError")
+
+      for cause <- [
+            [auth],
+            [failure, auth],
+            [%{"_tag" => "Fail", "error" => %{"not_found" => false}}],
+            [
+              put_in(failure, ["error", "cause"], %{
+                "message" => "thread not found",
+                "code" => 404
+              })
+            ],
+            [put_in(failure, ["error", "cause", "cause", "name"], "ProjectNotFoundError")],
+            [put_in(failure, ["error", "cause", "threadId"], "other")],
+            [put_in(failure, ["error", "cause", "cause", "threadId"], "other")],
+            [put_in(failure, ["error", "threadId"], "")],
+            %{"name" => "ProjectionStoreThreadNotFoundError"}
+          ] do
+        assert {:error, %Error{kind: :rpc, details: ^cause} = error} =
+                 projection_reply(pid, %{"_tag" => "Failure", "cause" => cause})
+
+        refute Error.thread_not_found?(error)
+      end
+
+      refute Error.thread_not_found?(%Error{kind: :not_found, code: :project_not_found})
+
+      for kind <- [:http, :transport, :timeout, :auth] do
+        refute Error.thread_not_found?(%Error{kind: kind, code: 404, details: [failure]})
+      end
+
+      refute Error.thread_not_found?(%{"not_found" => false})
+    end
+
+    test "validates options before sending and preserves transport timeouts", %{url: url} do
+      pid = rpc(url)
+
+      for id <- ["", " \n", nil],
+          do: assert_raise(ArgumentError, fn -> T3.Thread.projection(pid, id) end)
+
+      assert_raise ArgumentError, fn -> T3.Thread.projection(pid, "one", after_sequence: 2) end
+      refute_received {:rpc_frame, _, _}
+
+      assert {:error, %Error{kind: :timeout} = timeout} =
+               T3.Thread.projection(pid, "one", timeout: 25)
+
+      refute Error.thread_not_found?(timeout)
+      assert_receive {:rpc_frame, _, %{"_tag" => "Request", "id" => id}}
+      assert_receive {:rpc_frame, _, %{"_tag" => "Interrupt", "requestId" => ^id}}
+      assert {:ok, 1} = RPC.call(pid, "echo", 1)
+    end
+  end
+
+  defp projection_reply(pid, exit) do
+    task = Task.async(fn -> T3.Thread.projection(pid, "one", timeout: 5_000) end)
+
+    assert_receive {:rpc_frame, socket,
+                    %{
+                      "_tag" => "Request",
+                      "tag" => "orchestration.getThreadProjection",
+                      "id" => request_id,
+                      "payload" => payload
+                    }}
+
+    assert payload == %{"threadId" => "one"}
+    send(socket, {:push, %{"_tag" => "Exit", "requestId" => request_id, "exit" => exit}})
+    Task.await(task)
+  end
+
+  defp missing_projection(id) do
+    [
+      %{
+        "_tag" => "Fail",
+        "error" => %{
+          "_tag" => "OrchestrationV2GetThreadProjectionError",
+          "threadId" => id,
+          "message" => "private-response",
+          "cause" => %{
+            "name" => "OrchestratorProjectionError",
+            "cause" => %{"name" => "ProjectionStoreThreadNotFoundError"}
+          }
+        }
+      }
+    ]
+  end
+
   test "subscription chunks are acknowledged explicitly and completed", %{url: url} do
     pid = rpc(url)
     assert {:ok, id} = RPC.subscribe(pid, "stream")

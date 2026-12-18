@@ -10,7 +10,7 @@ defmodule T3.Thread do
   """
 
   alias T3.{Error, Project, Threads}
-  alias T3.RPC.Reader
+  alias T3.RPC.{Methods, Reader}
 
   @derive {Inspect, only: [:thread_id, :run_id, :link]}
   @enforce_keys [:project, :thread_id, :run_id]
@@ -24,26 +24,10 @@ defmodule T3.Thread do
         }
 
   @typedoc "Thread updates and connection status delivered to the subscription callback."
-  @type subscription_event ::
-          {:chunk, key :: term(), values :: [term()]}
-          | {:status, :connected | :disconnected | {:stopped, %{stage: atom(), reason: atom()}}}
+  @type subscription_event :: Reader.subscription_event()
 
   @typedoc "Options shared by linked and supervised thread subscriptions."
-  @type subscription_option ::
-          {:connect, (-> {:ok, keyword()} | {:error, term()})}
-          | {:on_event, (subscription_event() -> :ok | {:error, :busy})}
-          | {:key, term()}
-          | {:name, GenServer.name()}
-          | {:load_cursor, (term() -> T3.RPC.Cursor.t())}
-          | {:save_cursor, (term(), non_neg_integer() -> :ok)}
-          | {:max_reconnects, non_neg_integer() | :infinity}
-          | {:min_backoff, pos_integer()}
-          | {:max_backoff, pos_integer()}
-          | {:jitter, number()}
-          | {:health_check, {String.t(), map()} | nil}
-          | {:health_interval, pos_integer()}
-          | {:health_timeout, pos_integer()}
-          | {:consumer_retry_interval, pos_integer()}
+  @type subscription_option :: Reader.subscription_option() | Reader.cursor_option()
 
   defmodule Result do
     @moduledoc """
@@ -63,6 +47,54 @@ defmodule T3.Thread do
             output: term(),
             raw: map()
           }
+  end
+
+  @doc """
+  Read a thread's current projection over an existing native RPC connection.
+
+      T3.Thread.projection(rpc, thread_id, timeout: 5_000)
+
+  Returns the original string-keyed projection. History can be bounded, so
+  a successful read does not guarantee a complete transcript.
+  The caller owns the connection and its default timeout. Pass
+  `:timeout` in milliseconds or `:infinity` to override it for this read.
+
+  A confirmed missing thread returns a `T3.Error` with kind `:not_found` and
+  code `:thread_not_found`. Its `:details` holds the original RPC error.
+  A successful reply without the requested thread ID is a protocol error.
+  This read never retries or starts a run.
+  """
+  @spec projection(GenServer.server(), String.t(), timeout: pos_integer() | :infinity) ::
+          {:ok, map()} | {:error, Error.t()}
+  def projection(rpc, thread_id, opts \\ []) do
+    validate_thread_id!(thread_id)
+    opts = Keyword.validate!(opts, [:timeout])
+
+    case Methods.orchestration_get_thread_projection(rpc, %{"threadId" => thread_id}, opts) do
+      {:ok, %{"thread" => %{"id" => ^thread_id}}} = result ->
+        result
+
+      {:ok, data} ->
+        invalid_reply("projection", data)
+
+      {:error, error} ->
+        case Error.missing_thread_id(error) do
+          ^thread_id ->
+            {:error,
+             %Error{
+               kind: :not_found,
+               code: :thread_not_found,
+               message: "thread not found",
+               details: error
+             }}
+
+          nil ->
+            {:error, error}
+
+          _other_id ->
+            invalid_reply("projection", error)
+        end
+    end
   end
 
   @doc false
@@ -243,55 +275,17 @@ defmodule T3.Thread do
   end
 
   defp reader_options(id, opts) do
-    unless present?(id), do: raise(ArgumentError, "expected a nonempty thread ID")
+    validate_thread_id!(id)
 
-    {key, opts} = Keyword.pop(opts, :key, id)
+    stream = %{
+      key: id,
+      method: "orchestration.subscribeThread",
+      payload: %{"threadId" => id, "requestCompletionMarker" => true},
+      resume: true
+    }
 
-    opts =
-      Keyword.validate!(opts, [
-        :connect,
-        :on_event,
-        :name,
-        :load_cursor,
-        :save_cursor,
-        :min_backoff,
-        :max_backoff,
-        :jitter,
-        :health_check,
-        :health_interval,
-        :health_timeout,
-        :consumer_retry_interval,
-        max_reconnects: 5
-      ])
-
-    validate_health_check!(opts[:health_check])
-
-    if is_function(opts[:connect], 0) and is_function(opts[:on_event], 1) do
-      stream = %{
-        key: key,
-        method: "orchestration.subscribeThread",
-        payload: %{"threadId" => id, "requestCompletionMarker" => true},
-        resume: true
-      }
-
-      {:ok, Keyword.put(opts, :streams, [stream])}
-    else
-      {:error,
-       %Error{
-         kind: :configuration,
-         message: "subscription requires :connect and :on_event callbacks"
-       }}
-    end
+    Reader.subscription_options(stream, Keyword.put_new(opts, :max_reconnects, 5))
   end
-
-  # Health checks repeat after reconnect. Never dispatch a thread command as a probe.
-  defp validate_health_check!({method, _})
-       when method in ~w(orchestration.dispatchCommand orchestration.launchThread
-                         orchestration.forceStopThread orchestration.stopWorkflow) do
-    raise ArgumentError, "expected a read-only :health_check"
-  end
-
-  defp validate_health_check!(_), do: :ok
 
   defp target(%__MODULE__{thread_id: thread_id, run_id: run_id}) do
     validate_run_ids!(thread_id, run_id)
@@ -302,6 +296,10 @@ defmodule T3.Thread do
     unless present?(thread_id) and present?(run_id) do
       raise ArgumentError, "expected nonempty thread and run IDs"
     end
+  end
+
+  defp validate_thread_id!(id) do
+    unless present?(id), do: raise(ArgumentError, "expected a nonempty thread ID")
   end
 
   defp result(data) do

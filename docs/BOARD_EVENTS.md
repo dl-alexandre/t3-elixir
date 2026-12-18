@@ -26,6 +26,12 @@ removes deleted threads. `normalize/2` returns individual `{:upsert, row}` and
 `{:delete, thread_id}` operations for custom consumers, but a partial upsert can
 contain nil fields and does not itself express authoritative cache replacement.
 
+For a shell `thread.updated` delta, an omitted `latestVisibleMessage` keeps
+the current preview and its ordering information. Explicit `null` clears it.
+A title-only update preserves activity and run state. Archiving masks the run
+state until `archivedAt` is cleared. A fresh authoritative snapshot starts
+over for that host, including fields omitted from the new snapshot.
+
 ## Live read-only probe
 
 On 2026-11-05, an installed local T3 Code 0.1.1 server returned the following

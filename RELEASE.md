@@ -6,6 +6,20 @@ The release owner is `dl-alexandre`. Guest sharing remains outside the validated
 The CI workflow builds and tests only: it contains no publishing step, account
 credentials, T3 tokens or live-environment configuration.
 
+## Projection and shell validation (0.5.2)
+
+On 2026-12-17, an isolated T3 Code 0.1.16 instance on macOS passed the
+six opt-in checks with Elixir 1.20.5 and OTP 29.1.2. The contract pin is
+unchanged. A separate read-only connection retrieved a fixture thread
+with no runs, received a typed missing-thread error for an unknown ID
+and remained usable for a subsequent read.
+
+After a forced disconnect, the default shell reader received a fresh
+snapshot containing an offline title change. With resume enabled, the
+reader received an offline update through replay and advanced its cursor.
+Both modes delivered the synchronization marker. Local fixtures also
+interrupted a resume after project enrichment and before replay.
+
 ## Thread ID subscription validation (0.5.1)
 
 On 2026-12-17, all six opt-in tests passed against an isolated T3 Code 0.1.16

@@ -211,6 +211,11 @@ which calls `ack/2` after consumption. `unsubscribe/2` sends an interrupt. The
 transport handles Effect Request/Chunk/Ack/Exit/Ping/Pong/Interrupt framing,
 server-originated replies, deadlines and disconnect cleanup without replay.
 
+`T3.Thread.projection/3` wraps `orchestration.getThreadProjection` and
+validates the thread ID. `T3.Shell.subscription_spec/1` supervises
+`orchestration.subscribeShell` with fresh snapshots by default. Both use
+native RPC credentials. See the [board guide](docs/BOARD_READER.md).
+
 Use a permitted environment access token or a single-use RPC ticket from
 `T3.HTTP.Auth.web_socket_ticket_for(http, "rpc")`. MCP OAuth client tokens are
 rejected by T3 on this surface. TLS/loopback policy and token redaction apply.

@@ -36,7 +36,7 @@ defmodule T3.Board do
 
     Enum.flat_map(List.wrap(values), fn item ->
       item
-      |> operations(opts)
+      |> operations(opts, fn _id -> %Thread{} end)
       |> Enum.map(fn
         {:upsert, patch} -> {:upsert, struct(Thread, Map.put(patch, :host, host))}
         removal -> removal
@@ -50,7 +50,9 @@ defmodule T3.Board do
         do: Map.reject(rows, fn {{row_host, _}, _} -> row_host == host end),
         else: rows
 
-    Enum.reduce(operations(item, opts), rows, fn
+    lookup = fn id -> Map.get(rows, {host, id}, %Thread{state: "idle"}) end
+
+    Enum.reduce(operations(item, opts, lookup), rows, fn
       {:delete, id}, acc ->
         Map.delete(acc, {host, id})
 
@@ -67,17 +69,28 @@ defmodule T3.Board do
   defp authoritative_shell?(%{"threads" => _}), do: true
   defp authoritative_shell?(_), do: false
 
+  # Only shell deltas inherit fields. Snapshots start from a fresh row.
+  defp operations(
+         %{"kind" => "thread.updated", "thread" => %{"id" => id} = thread},
+         opts,
+         lookup
+       ),
+       do: shell_row(thread, opts, lookup.(id))
+
+  defp operations(%{"kind" => "thread.updated"}, _opts, _lookup), do: []
+  defp operations(item, opts, _lookup), do: operations(item, opts)
+
   defp operations(%{"resolvedRepositoryIdentityRoots" => _, "snapshot" => _}, _opts), do: []
 
   defp operations(%{"kind" => "snapshot", "snapshot" => snapshot}, opts),
     do: operations(snapshot, opts)
 
   defp operations(%{"threads" => threads} = snapshot, opts) do
-    Enum.flat_map(threads ++ Map.get(snapshot, "archivedThreads", []), &shell_row(&1, opts))
+    Enum.flat_map(
+      threads ++ Map.get(snapshot, "archivedThreads", []),
+      &shell_row(&1, opts, %Thread{state: "idle"})
+    )
   end
-
-  defp operations(%{"kind" => "thread.updated", "thread" => thread}, opts),
-    do: shell_row(thread, opts)
 
   defp operations(%{"kind" => "thread.removed", "threadId" => id}, _opts),
     do: [{:delete, id}]
@@ -121,48 +134,65 @@ defmodule T3.Board do
   defp operations(%{"kind" => "event", "event" => event}, opts), do: event(event, opts)
   defp operations(_, _opts), do: []
 
-  defp shell_row(%{"id" => _} = thread, opts) do
+  @shell_times ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt activityRunStartedAt)
+
+  defp shell_row(%{"id" => _} = thread, opts, previous) do
     case thread_patch(thread) do
       {:delete, id} ->
         [{:delete, id}]
 
       {:upsert, patch} ->
+        old = previous.__meta__
+        run = shell_run(thread, previous)
+
+        archived =
+          case Map.fetch(thread, "archivedAt") do
+            {:ok, value} -> not is_nil(value)
+            :error -> previous.state == "archived"
+          end
+
+        # Keep each timestamp so clearing one can reveal the next latest.
+        changed = Map.take(thread, @shell_times)
+        times = Map.merge(Map.get(old, :shell_times, %{}), changed)
+
+        last_turn =
+          if map_size(changed) == 0, do: previous.last_turn_at, else: latest(Map.values(times))
+
+        {message, preview} =
+          case Map.fetch(thread, "latestVisibleMessage") do
+            {:ok, value} -> {message_meta(value || %{}), snippet(value["text"], opts)}
+            :error -> {Map.get(old, :message, message_meta(%{})), previous.last_message_snippet}
+          end
+
         patch =
-          patch
-          |> Map.put(
-            :state,
-            if(thread["archivedAt"], do: "archived", else: thread["status"] || "idle")
-          )
-          |> Map.put(
-            :last_turn_at,
-            latest(
-              Enum.map(
-                ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt activityRunStartedAt),
-                &thread[&1]
-              )
-            )
-          )
-          |> Map.put(
-            :last_message_snippet,
-            snippet(get_in(thread, ["latestVisibleMessage", "text"]), opts)
-          )
-          |> Map.put(:__replace__, true)
-          |> Map.put(:__meta__, %{
-            run: %{
-              id: thread["latestRunId"],
-              ordinal: nil,
-              requested_at: thread["latestRunRequestedAt"],
-              status: thread["status"]
-            },
-            message: message_meta(thread["latestVisibleMessage"] || %{}),
-            archived: not is_nil(thread["archivedAt"])
+          Map.merge(patch, %{
+            state: if(archived, do: "archived", else: run.status),
+            last_turn_at: last_turn,
+            last_message_snippet: preview,
+            __replace__: true,
+            __meta__: %{run: run, message: message, archived: archived, shell_times: times}
           })
 
         [{:upsert, patch}]
     end
   end
 
-  defp shell_row(_, _opts), do: []
+  defp shell_row(_, _, _), do: []
+
+  defp shell_run(thread, previous) do
+    old = Map.get(previous.__meta__, :run, %{})
+    id = Map.get(thread, "latestRunId", old[:id])
+    same_run? = id == old[:id]
+    fallback = if previous.state == "archived", do: "idle", else: previous.state
+
+    %{
+      id: id,
+      ordinal: if(same_run?, do: old[:ordinal]),
+      requested_at:
+        Map.get(thread, "latestRunRequestedAt", if(same_run?, do: old[:requested_at])),
+      status: Map.get(thread, "status", old[:status] || fallback)
+    }
+  end
 
   defp thread_patch(%{"id" => id, "deletedAt" => deleted}) when not is_nil(deleted),
     do: {:delete, id}

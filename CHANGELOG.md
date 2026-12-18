@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2 — Unreleased
+
+- Read a bounded thread projection by ID with `T3.Thread.projection/3`.
+  The helper checks the returned identity and leaves the RPC connection open.
+- Recognize confirmed missing projections with `T3.Error.thread_not_found?/1`.
+  The original RPC error remains in `details`. Inspect now hides error details.
+- Supervise the active shell with `T3.Shell.subscription_spec/1`. Every
+  connection requests a fresh snapshot by default. Resume is opt-in.
+- Preserve omitted status, activity, message and ordering fields in sparse
+  `thread.updated` events, including across archive transitions.
+
 ## 0.5.1 — 2026-12-17
 
 - Subscribe by thread ID with `T3.Thread.subscription_spec/2` or `T3.subscribe/2`.

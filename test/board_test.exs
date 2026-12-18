@@ -46,6 +46,116 @@ defmodule T3.BoardTest do
            }
   end
 
+  test "a sparse shell update preserves omitted summaries and their ordering information" do
+    at = "2026-12-17T10:00:00Z"
+
+    thread = %{
+      "id" => "t",
+      "title" => "Before",
+      "status" => "running",
+      "latestRunId" => "current",
+      "latestRunRequestedAt" => at,
+      "latestVisibleMessage" => %{"id" => "new", "text" => "in progress", "updatedAt" => at}
+    }
+
+    rows = Board.apply(%{}, %{"threads" => [thread]}, host: "h")
+    renamed = shell_update(rows, %{"title" => "After"})
+    assert renamed[{"h", "t"}] == %{rows[{"h", "t"}] | title: "After"}
+
+    completed = shell_update(renamed, %{"status" => "completed"})
+
+    assert %Thread{state: "completed", last_turn_at: ^at, last_message_snippet: "in progress"} =
+             completed[{"h", "t"}]
+
+    historical = %{
+      "kind" => "event",
+      "event" => %{
+        "type" => "run.updated",
+        "threadId" => "t",
+        "payload" => %{
+          "id" => "old",
+          "requestedAt" => "2026-12-16T10:00:00Z",
+          "status" => "failed"
+        }
+      }
+    }
+
+    assert Board.apply(completed, historical, host: "h")[{"h", "t"}].state == "completed"
+
+    assert [{:upsert, %Thread{state: nil}}] =
+             Board.normalize(
+               %{"kind" => "thread.updated", "thread" => %{"id" => "t", "title" => "B"}},
+               host: "h"
+             )
+  end
+
+  test "shell updates clear explicit nulls, preserve archive state and honor deletion" do
+    rows =
+      shell_update(%{}, %{
+        "status" => "running",
+        "archivedAt" => "2026-12-17T10:00:00Z",
+        "latestRunRequestedAt" => "2026-12-17T09:00:00Z",
+        "latestRunCompletedAt" => "2026-12-17T10:00:00Z",
+        "latestVisibleMessage" => %{"text" => "old"}
+      })
+
+    rows = shell_update(rows, %{"latestVisibleMessage" => nil, "latestRunCompletedAt" => nil})
+
+    assert %Thread{
+             state: "archived",
+             last_message_snippet: nil,
+             last_turn_at: "2026-12-17T09:00:00Z"
+           } =
+             rows[{"h", "t"}]
+
+    rows = shell_update(rows, %{"archivedAt" => nil})
+    assert rows[{"h", "t"}].state == "running"
+    assert shell_update(rows, %{"latestRunRequestedAt" => nil})[{"h", "t"}].last_turn_at == nil
+    assert shell_update(rows, %{"deletedAt" => "2026-12-17T12:00:00Z"}) == %{}
+
+    fresh = Board.apply(rows, %{"threads" => [%{"id" => "t"}]}, host: "h")
+    assert %Thread{state: "idle", last_turn_at: nil} = fresh[{"h", "t"}]
+  end
+
+  defp shell_update(rows, attrs) do
+    Board.apply(rows, %{"kind" => "thread.updated", "thread" => Map.put(attrs, "id", "t")},
+      host: "h"
+    )
+  end
+
+  test "archiving and reopening a shell row honors the latest underlying run" do
+    rows =
+      shell_update(%{}, %{
+        "status" => "running",
+        "latestRunId" => "r",
+        "latestRunStartedAt" => "2026-12-17T09:00:00Z",
+        "latestVisibleMessage" => %{"id" => "m", "text" => "still visible"}
+      })
+
+    archived = shell_update(rows, %{"archivedAt" => "2026-12-17T10:00:00Z"})
+    assert archived[{"h", "t"}].state == "archived"
+    finished = shell_update(archived, %{"status" => "completed"})
+    assert finished[{"h", "t"}].state == "archived"
+    reopened = shell_update(finished, %{"archivedAt" => nil})
+
+    assert %Thread{state: "completed", last_message_snippet: "still visible"} =
+             reopened[{"h", "t"}]
+
+    event = %{
+      "kind" => "event",
+      "event" => %{
+        "type" => "provider-turn.updated",
+        "threadId" => "t",
+        "payload" => %{"completedAt" => "2026-12-17T11:00:00Z"}
+      }
+    }
+
+    newer = Board.apply(reopened, event, host: "h")
+
+    assert shell_update(newer, %{"title" => "Renamed"})[{"h", "t"}].last_turn_at ==
+             "2026-12-17T11:00:00Z"
+  end
+
   test "thread projection derives state, latest turn activity and Unicode-safe snippet" do
     projection = %{
       "thread" => %{"id" => "thread", "title" => "Title"},

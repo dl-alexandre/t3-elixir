@@ -120,6 +120,31 @@ If a restart already interrupted that run, cancellation can return its terminal
 status while the continuation keeps working. To interrupt the continuation,
 build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
+## Read a thread projection
+
+Use an open native RPC connection with read access. The thread can be
+idle and needs no project, run ID or MCP client.
+
+```elixir
+case T3.Thread.projection(rpc, thread_id, timeout: 5_000) do
+  {:ok, projection} -> {:ok, T3.Board.apply(rows, projection, host: host)}
+  {:error, %T3.Error{kind: :timeout}} -> :timeout
+  {:error, error} ->
+    if T3.Error.thread_not_found?(error), do: :missing, else: {:error, error}
+end
+```
+
+The SDK returns the original string-keyed projection. T3 can limit history,
+so a successful read does not guarantee a complete transcript. The caller
+owns the connection. By default the read uses its configured timeout.
+
+Only a typed missing projection for the requested ID results in
+`%T3.Error{kind: :not_found, code: :thread_not_found}`. Its `details` contains
+the original RPC error. Avoid logging it. A nil or mismatched thread in a
+successful reply is a protocol error. Generic 404s, message text, permission
+errors and timeouts cannot establish that a thread is missing.
+Direct calls to `T3.RPC.call/4` still return the original transport result.
+
 ## Subscribe by thread ID
 
 Starting in 0.5.1, a board can subscribe with a thread ID and native RPC

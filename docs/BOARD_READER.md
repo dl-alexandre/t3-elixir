@@ -3,7 +3,7 @@
 Version 0.2.0 introduced the supervised reader and board helpers. Use 0.4.2
 or later for ordered delivery of back-to-back chunks.
 
-Use `T3.LocalAuth` and `T3.RPC.Reader` for a service that reads its own localhost
+Use `T3.LocalAuth` and `T3.Shell.subscription_spec/1` for a service that reads its own localhost
 T3 installation. No browser or OAuth approval is needed at service startup. The
 service OS account must already have access to the intended T3 data directory
 and installed `t3` executable; this is the same local authority as the CLI.
@@ -48,14 +48,14 @@ children = [
    ttl: "24h",
    label: "board-reader",
    ticket: true},
-  {T3.RPC.Reader,
-   name: MyApp.T3Reader,
-   connect: fn -> T3.LocalAuth.connection_options(MyApp.T3Auth) end,
-   streams: [%{key: :shell, method: "orchestration.subscribeShell", payload: %{}}],
-   on_event: consume,
-   health_check: {"server.getConfig", %{}},
-   health_interval: 30_000,
-   health_timeout: 5_000}
+  T3.Shell.subscription_spec(
+    name: MyApp.T3Reader,
+    connect: fn -> T3.LocalAuth.connection_options(MyApp.T3Auth) end,
+    on_event: consume,
+    health_check: {"server.getConfig", %{}},
+    health_interval: 30_000,
+    health_timeout: 5_000
+  )
 ]
 
 Supervisor.start_link(children, strategy: :rest_for_one)
@@ -71,11 +71,56 @@ consumption bounded; the callback runs inside the reader and must return `:ok`.
 The reader sends the upstream ACK only after that return. A callback failure
 stops the reader and lets supervision restart it.
 
-The shell stream reflects T3's subscribed shell view, which may omit older settled
-threads depending on its options; it is not a complete historical inventory.
-The shell stream is the cheapest board-wide source and starts with an
-authoritative snapshot on every subscription. Project-only enrichment messages
-do not clear the cache.
+The shell helper requests a fresh authoritative snapshot of the active view
+on each connection by default. Project-only enrichment snapshots carry
+`resolvedRepositoryIdentityRoots`. They neither replace the catalog nor
+advance the resume cursor. The `synchronized` marker means initial catch-up
+has ended. The archive requires a separate read.
+
+With `resume: true`, a reconnect can deliver enrichment, replayed updates
+and the marker without a replacement snapshot. There may be no updates.
+Keep the existing rows during replay and accept a fresh snapshot if T3
+cannot replay the gap. Only enable `:load_cursor` and `:save_cursor` with
+resume and retain the corresponding catalog. Never restore a cursor into
+an empty cache. See [stream guarantees](STREAM_CONTRACT.md).
+
+## Migrate Fleet Board
+
+In 0.5.2, replace the low-level shell reader child and its hand-built
+`orchestration.subscribeShell` stream map with this child in the same
+supervision tree. Keep the existing name, child ID, health check and callbacks.
+
+```elixir
+T3.Shell.subscription_spec(
+  id: :shell_reader,
+  name: FleetBoard.ShellReader,
+  connect: &FleetBoard.ReaderSupervisor.connect/0,
+  on_event: &FleetBoard.ReaderSupervisor.on_event/1,
+  key: :shell,
+  max_reconnects: :infinity,
+  health_check: {"server.getConfig", %{}}
+)
+```
+
+Leave resume disabled while the board requires a fresh catalog after each
+disconnect. Keep the last good rows until the new authoritative snapshot
+arrives. Only that snapshot establishes catalog readiness for this policy.
+An enrichment message or a marker alone cannot rebuild missing rows.
+
+In the existing poll worker, replace the request builder and direct RPC call
+with a single read on the shared connection.
+
+```elixir
+result = T3.Thread.projection(rpc, thread_id, timeout: 5_000)
+consume.(thread_id, result)
+```
+
+Remove the local projection ID check and nested error search. Match
+`{:ok, projection}` or use `T3.Error.thread_not_found?(error)` on the error
+inside `{:error, error}`. See [the read example](THREADS.md#read-a-thread-projection).
+Keep the application's checks for stale poll results before acting on
+successes, missing threads or timeouts. The board still owns its fallback
+schedule, buffering, host selection and per-thread supervision policy.
 
 ## Supervise threads across hosts
 

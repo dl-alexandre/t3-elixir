@@ -29,10 +29,10 @@ The API reference is available on [HexDocs](https://hexdocs.pm/t3).
 Add the Hex dependency:
 
 ```elixir
-{:t3, "~> 0.5.1"}
+{:t3, "~> 0.5.2"}
 ```
 
-For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.1"}`.
+For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.5.2"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
@@ -152,6 +152,11 @@ No automatic redirects, retries, cookie jar or token renewal is enabled. Set
 `auth_scheme: "DPoP"` and a `dpop` proof header for proof-bound credentials.
 
 ## WebSocket RPC and subscriptions
+
+For a read-only board, use `T3.Shell.subscription_spec/1` for discovery
+and `T3.Thread.projection(rpc, thread_id, timeout: 5_000)` for a bounded
+view of one thread. See the [board migration guide](docs/BOARD_READER.md#migrate-fleet-board)
+and [projection error handling](docs/THREADS.md#read-a-thread-projection).
 
 Obtain an RPC ticket with an appropriately scoped environment credential:
 

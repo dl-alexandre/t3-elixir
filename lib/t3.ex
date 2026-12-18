@@ -5,6 +5,9 @@ defmodule T3 do
   Use `project/3`, `start_thread/3`, `subscribe/2` and `await/2` to launch
   and follow a run. See the [thread guide](docs/THREADS.md) for examples.
 
+  Use `T3.Shell.subscription_spec/1` for catalog discovery and
+  `T3.Thread.projection/3` for read-only thread details over native RPC.
+
   Start MCP access with `T3.Client.new/1` and `connect/1`. See `T3.Tools` for
   every known MCP operation, `T3.HTTP` for environment APIs, `T3.RPC` for Effect
   RPC calls/subscriptions, `T3.WebSocket` for raw media frames, and `T3.CLI` for the installed executable. Credentials

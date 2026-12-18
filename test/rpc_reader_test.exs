@@ -17,12 +17,36 @@ defmodule T3.ReaderFixture.Socket do
           "exit" => %{"_tag" => "Success", "value" => %{"threads" => []}}
         })
 
-      %{"_tag" => "Request", "tag" => "orchestration.subscribeShell", "id" => id} ->
-        push(owner, %{
-          "_tag" => "Chunk",
-          "requestId" => id,
-          "values" => [%{"kind" => "snapshot", "snapshot" => %{"snapshotSequence" => 12}}]
-        })
+      %{
+        "_tag" => "Request",
+        "tag" => "orchestration.subscribeShell",
+        "id" => id,
+        "payload" => payload
+      } ->
+        snapshot = %{
+          "kind" => "snapshot",
+          "snapshot" => %{"snapshotSequence" => 12, "threads" => []}
+        }
+
+        marker =
+          if payload["requestCompletionMarker"], do: [%{"kind" => "synchronized"}], else: []
+
+        items =
+          if payload["afterSequence"] == 12 do
+            # On resume project enrichment can advertise a later high-water
+            # than the replay that follows. The test drives subsequent chunks.
+            [
+              %{
+                "kind" => "snapshot",
+                "resolvedRepositoryIdentityRoots" => [],
+                "snapshot" => %{"snapshotSequence" => 99, "threads" => []}
+              }
+            ]
+          else
+            [snapshot | marker]
+          end
+
+        push(owner, %{"_tag" => "Chunk", "requestId" => id, "values" => items})
 
       %{
         "_tag" => "Request",
@@ -62,6 +86,9 @@ defmodule T3.ReaderFixture.Socket do
   end
 
   def handle_info(:disconnect, owner), do: {:stop, :normal, owner}
+
+  def handle_info({:chunk, id, items}, owner),
+    do: push(owner, %{"_tag" => "Chunk", "requestId" => id, "values" => items})
 
   def handle_info({:finish, id}, owner),
     do:
@@ -126,6 +153,179 @@ defmodule T3.RPC.ReaderTest do
     fn event ->
       send(owner, {:stream, event})
       :ok
+    end
+  end
+
+  test "shell readers request a fresh snapshot on every connection and ACK after delivery", %{
+    url: url
+  } do
+    owner = self()
+
+    spec =
+      T3.Shell.subscription_spec(
+        connect: fn -> {:ok, [url: url]} end,
+        on_event: fn
+          {:chunk, :shell, values} ->
+            send(owner, {:accept, self(), values})
+
+            receive do
+              :accepted -> :ok
+            end
+
+          {:status, _} ->
+            :ok
+        end,
+        max_reconnects: :infinity,
+        min_backoff: 5
+      )
+
+    reader = start_supervised!(spec)
+
+    for attempt <- 1..2 do
+      assert_receive {:reader_socket, socket}
+
+      assert_receive {:reader_wire, ^socket,
+                      %{"tag" => "orchestration.subscribeShell", "payload" => payload}}
+
+      assert payload == %{"requestCompletionMarker" => true}
+
+      assert_receive {:accept, ^reader,
+                      [
+                        %{"kind" => "snapshot", "snapshot" => %{"threads" => []}},
+                        %{"kind" => "synchronized"}
+                      ]}
+
+      refute_received {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+      send(reader, :accepted)
+      assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+      assert T3.RPC.Reader.cursors(reader) == %{}
+      if attempt == 1, do: send(socket, :disconnect)
+    end
+
+    assert :ok = stop_supervised(T3.Shell)
+  end
+
+  test "opt-in shell resume retains the catalog through enrichment and checkpoints only replay",
+       %{url: url} do
+    owner = self()
+
+    reader =
+      start_supervised!(
+        T3.Shell.subscription_spec(
+          connect: fn -> {:ok, [url: url]} end,
+          on_event: forward_events(),
+          resume: true,
+          load_cursor: fn :shell -> 12 end,
+          save_cursor: fn :shell, seq ->
+            send(owner, {:saved, seq})
+            :ok
+          end,
+          min_backoff: 5
+        )
+      )
+
+    rows = T3.Board.apply(%{}, %{"threads" => [%{"id" => "t", "status" => "running"}]}, host: :h)
+
+    # Lose the first connection after enrichment alone, before replay.
+    {first, _} = assert_enrichment(reader, rows)
+    send(first, :disconnect)
+    assert_receive {:stream, {:status, :disconnected}}
+    {second, id} = assert_enrichment(reader, rows)
+
+    delta = %{
+      "kind" => "thread.updated",
+      "sequence" => 13,
+      "thread" => %{"id" => "t", "title" => "New"}
+    }
+
+    send(second, {:chunk, id, [delta]})
+    send(second, {:chunk, id, [%{"kind" => "synchronized"}]})
+    assert_receive {:stream, {:chunk, :shell, [^delta]}}
+    assert_receive {:saved, 13}
+    assert_receive {:stream, {:chunk, :shell, [%{"kind" => "synchronized"}]}}
+    assert %{title: "New", state: "running"} = T3.Board.apply(rows, delta, host: :h)[{:h, "t"}]
+    assert T3.RPC.Reader.cursors(reader) == %{shell: 13}
+    refute_received {:saved, _}
+  end
+
+  defp assert_enrichment(reader, rows) do
+    assert_receive {:reader_socket, socket}
+
+    assert_receive {:reader_wire, ^socket,
+                    %{"tag" => "orchestration.subscribeShell", "id" => id, "payload" => payload}}
+
+    assert payload == %{"afterSequence" => 12, "requestCompletionMarker" => true}
+
+    assert_receive {:stream,
+                    {:chunk, :shell, [%{"resolvedRepositoryIdentityRoots" => _} = enrichment]}}
+
+    assert T3.Board.apply(rows, enrichment, host: :h) == rows
+    assert T3.RPC.Reader.cursors(reader) == %{shell: 12}
+    refute_received {:saved, _}
+    {socket, id}
+  end
+
+  test "a second shell can use a different child ID and key", %{url: url} do
+    opts = [connect: fn -> {:ok, [url: url]} end, on_event: forward_events()]
+    first = start_supervised!(T3.Shell.subscription_spec(opts))
+    assert_receive {:stream, {:chunk, :shell, _}}
+
+    second =
+      start_supervised!(T3.Shell.subscription_spec([id: :east, key: {:shell, :east}] ++ opts))
+
+    assert_receive {:stream, {:chunk, {:shell, :east}, _}}
+    assert :ok = stop_supervised(:east)
+    refute Process.alive?(second)
+    assert T3.RPC.Reader.status(first) == :connected
+  end
+
+  test "an interrupted shell stops normally after exhausting its retry budget", %{url: url} do
+    owner = self()
+
+    spec =
+      T3.Shell.subscription_spec(
+        connect: fn ->
+          send(owner, {:connecting, self()})
+
+          receive do
+            :online -> {:ok, [url: url]}
+            :offline -> {:error, :closed}
+          end
+        end,
+        on_event: forward_events(),
+        min_backoff: 1,
+        max_reconnects: 1
+      )
+
+    reader = start_supervised!(spec)
+    ref = Process.monitor(reader)
+    assert_receive {:connecting, ^reader}
+    send(reader, :online)
+    assert_receive {:reader_socket, socket}
+    assert_receive {:reader_wire, ^socket, %{"_tag" => "Ack"}}
+    send(socket, :disconnect)
+    assert_receive {:stream, {:status, :disconnected}}
+    assert_receive {:connecting, ^reader}
+    send(reader, :offline)
+    assert_receive {:stream, {:status, {:stopped, %{stage: :credentials}}}}
+    assert_receive {:DOWN, ^ref, :process, ^reader, :normal}
+    refute_receive {:connecting, _}, 100
+  end
+
+  test "shell specs require callbacks and keep control of the stream and cursor" do
+    connect = fn -> flunk("invalid options must not connect") end
+    opts = [connect: connect, on_event: forward_events()]
+    assert_raise ArgumentError, fn -> T3.Shell.subscription_spec(connect: connect) end
+    assert_raise ArgumentError, fn -> T3.Shell.subscription_spec(on_event: forward_events()) end
+
+    for extra <- [
+          [streams: []],
+          [resume: :invalid],
+          [load_cursor: fn _ -> 12 end],
+          [save_cursor: fn _, _ -> :ok end],
+          [health_check: {"orchestration.dispatchCommand", %{}}]
+        ] do
+      assert_raise ArgumentError, fn -> T3.Shell.subscription_spec(opts ++ extra) end
     end
   end
 
