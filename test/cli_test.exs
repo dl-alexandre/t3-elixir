@@ -14,6 +14,7 @@ defmodule T3.CLITest do
       --version) printf 't3 fixture';;
       fail) printf 'failure details' >&2; exit 7;;
       wait) exec /bin/sleep 10;;
+      wait-pid) printf '%s' "$$" > wait.pid; exec /bin/sleep 10;;
       stdin) exec /bin/cat;;
       flood) printf '012345678901234567890123456789';;
       env) printf '%s' "$T3_TEST_VALUE";;
@@ -118,10 +119,13 @@ defmodule T3.CLITest do
   end
 
   test "timeout and cancellation terminate the actual executable", %{cli: cli} do
-    {:ok, runner} = CLI.stream(%{cli | timeout: 200}, ["wait"])
-    {:ok, os_pid} = CLI.os_pid(runner)
+    # exec preserves the shell's PID. Record it in the fixture so the test
+    # doesn't have to query the runner before its deadline under CI load.
+    {:ok, runner} = CLI.stream(%{cli | timeout: 1_000}, ["wait-pid"])
     assert_receive {:t3_cli, ^runner, {:error, %{code: :timeout}}}
+    os_pid = Path.join(cli.cwd, "wait.pid") |> File.read!() |> String.to_integer()
     assert_dead(os_pid)
+
     {:ok, runner} = CLI.stream(cli, ["wait"])
     {:ok, os_pid} = CLI.os_pid(runner)
     :ok = CLI.cancel(runner)
