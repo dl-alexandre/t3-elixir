@@ -64,6 +64,21 @@ defmodule T3.Shell do
     %{shell | threads: threads}
   end
 
+  @type view :: :board | :metadata
+  @type view_option :: {:retain, [String.t()]}
+
+  @doc """
+  Convert an existing catalog once for `apply_with_changes/3`. Both views
+  trim nested data. Only `:board` retains the visible message preview.
+  Projects remain complete. Use a fresh snapshot to expand a view.
+  """
+  @spec compact(t(), view(), [view_option()]) :: t()
+  def compact(%__MODULE__{} = shell, view, opts) do
+    fields = T3.Shell.View.fields(view, opts, @board_fields)
+    threads = Map.new(shell.threads, fn {key, row} -> {key, T3.Shell.View.trim(row, fields)} end)
+    %{shell | threads: threads}
+  end
+
   @doc """
   Fold an ordered shell item, chunk list or reader callback event into the catalog.
 
@@ -94,6 +109,25 @@ defmodule T3.Shell do
   @spec apply_with_changes(t(), input()) :: {t(), [change()]}
   def apply_with_changes(%__MODULE__{} = shell, input) do
     {shell, changes} = T3.Shell.Reducer.fold(shell, input, [])
+    {shell, Enum.reverse(changes)}
+  end
+
+  @doc """
+  Compact each changed thread after merging and before comparing or emitting
+  rows. Start with `new/0` or convert a full snapshot with `compact/3`.
+  Use the same options throughout the cache lifetime.
+
+  Set `compact: :board` or `compact: :metadata` (omits message previews).
+  Optionally retain any of `itemCount`, `creationSource`, `runtimeMode`,
+  `createdBy`, `updatedAt` and `worktreePath` with `:retain`. This is a
+  size optimization. Titles, projects and other fields can be sensitive.
+  """
+  @spec apply_with_changes(t(), input(), [{:compact, view()} | view_option()]) ::
+          {t(), [change()]}
+  def apply_with_changes(%__MODULE__{} = shell, input, opts) do
+    {view, opts} = Keyword.pop!(opts, :compact)
+    fields = T3.Shell.View.fields(view, opts, @board_fields)
+    {shell, {changes, _}} = T3.Shell.Reducer.fold(shell, input, {[], fields})
     {shell, Enum.reverse(changes)}
   end
 

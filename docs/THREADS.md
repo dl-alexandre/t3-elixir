@@ -229,6 +229,40 @@ If a restart already interrupted that run, cancellation can return its terminal
 status while the continuation keeps working. To interrupt the continuation,
 build a new handle with its run ID and call `T3.cancel/2` on that handle.
 
+## Read older history
+
+Use an authenticated environment HTTP client with orchestration read
+access. The first call returns a bounded projection. The view filter
+applies to subsequent pages. Choose `:conversation`, `:activity` or `:work`.
+
+```elixir
+alias T3.Thread.History
+{:ok, window} = History.open(http, thread_id, view: :activity, max_pages: 5)
+observed = T3.Thread.Request.from_projection(window.projection)
+
+case History.next(http, window) do
+  {:ok, page} -> {page.items, page.subagents, page.coverage, page.sequence_changed?}
+  :done -> :no_older_page
+  {:error, error} -> T3.Error.safe_summary(error)
+end
+```
+
+Pass each new page intact to `next/2` on the same origin. It makes at most
+one read. The opaque history cursor has no relation to stream sequences.
+Use `:through_entry_id` for an optional target. The client limits response
+bytes per request. The default traversal allows 100 additional pages.
+Repeated cursors and inconsistent pagination fields return errors.
+The server can change between pages. Check `snapshot_sequence` and
+`sequence_changed?` before combining them.
+
+`:partial` means older pages remain. `:view_exhausted` means no older
+page is advertised. Missing coverage information stays `:unknown`.
+HTTP 501 is reported as `:unavailable`. No aggregate count or complete
+transcript follows from this traversal. A page may lack its own thread ID.
+The initial projection is identity checked. Its observed pending requests
+exclude answers and feedback. An empty list leaves global absence unknown.
+Use `T3.Thread.Request.from_shell/1` for explicit clears and zero counts.
+
 ## Read a thread projection
 
 Use an open native RPC connection with read access. The thread can be

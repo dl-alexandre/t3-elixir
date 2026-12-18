@@ -59,7 +59,10 @@ T3_LIVE_DISPOSABLE_THREADS=1 mix test test/live/native_thread_test.exs --include
 The test obtains short-lived local credentials and checks the sole project
 before launching a thread without an initial message. It checks duplicate
 launch, settlement and deferred dispatch, stale-run rejection, read-only
-authorization, snapshot delivery, synchronization and buffered reduction.
+authorization, snapshot delivery, synchronization and prepared board
+reduction. With `T3_LIVE_ENVIRONMENT_TOKEN` set for this same server, it
+also opens each history view on the new thread and checks exhaustion.
+Cursor traversal and inconsistent page responses use HTTP test fixtures.
 It requests no provider turn. Stop the server and discard its data
 directory and project after the run.
 

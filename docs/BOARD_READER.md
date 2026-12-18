@@ -279,6 +279,65 @@ emit an extra `:put` even when the board view stays the same. Keep a full
 catalog for general-purpose mirrors and durable replay.
 Compaction does not redact sensitive data.
 
+## Incremental shell views
+
+Starting in 0.6.4, Fleet Board can replace a whole-catalog compaction
+after each callback with one incremental merge. Use a fresh snapshot or
+convert an existing full catalog once, then keep the same options.
+
+```elixir
+extra = ~w(itemCount creationSource runtimeMode createdBy updatedAt worktreePath)
+shell = T3.Shell.compact(full_shell, :board, retain: extra)
+{shell, changes} =
+  T3.Shell.apply_with_changes(shell, event, compact: :board, retain: extra)
+rows = T3.Board.apply(rows, changes, host: host)
+```
+
+Both views keep request lifecycle fields, task IDs, `awaited`, run timing,
+model effort and lineage. The board view keeps preview text. Use
+`compact: :metadata` only where previews are unnecessary. Neither view
+redacts titles or project records. Sparse merges run before trimming.
+An update confined to discarded fields can advance sequence without a put.
+
+For selected threads, [reconcile observations](BOARD_EVENTS.md#reconcile-shell-and-detail)
+from the catalog and prepared detail stream. This replaces hand-written
+run precedence, timestamp comparisons and private metadata inspection.
+Keep host selection, supervision, polling cadence, recovery, budgets
+and durable storage in the application.
+
+## Gate work by generation
+
+`T3.RPC.Subscription` is a pure reducer. Allocate a generation at
+ingress before the first callback and increment it on every reconnect
+or reader replacement. Use one state per host, key and filter set.
+Start with `baseline: true` only for a matching restored cache.
+
+```elixir
+alias T3.RPC.Subscription
+state = Subscription.new(stream: :thread, generation: generation)
+{state, []} = Subscription.step(state, {generation, {:status, :connected}})
+{state, [{:poll, token}]} = Subscription.step(state, {generation, :poll})
+{state, [{:apply, ticket}]} =
+  Subscription.step(state, {generation, {:admitted, chunk}})
+{state, actions} = Subscription.step(state, {generation, {:poll_result, token}})
+```
+
+Here admission invalidates the earlier poll, so `actions` is `[:ignore]`.
+Require `[:accept_poll]` before acting on **any** poll result including
+timeouts and missing threads. Admission follows successful storage.
+Keep the ticket with that batch. After applying work in order, submit
+`{generation, {:applied, ticket}}`. Rejected work cannot advance progress.
+Drain on `:full`. For `:too_large`, drain older admissions first and
+resubmit the failure for reconciliation. Use `:invalidate` on removal
+or loss. Forward disconnect and stopped events, and start the next
+connection with `{:begin, next_generation}`.
+
+`ready?/1` requires connection, a valid baseline, synchronization and
+no pending work. A marker after resumable replay can satisfy this without
+a fresh snapshot. Check `snapshot_received?` separately if your fallback
+requires fresh inventory. Project enrichment alone cannot rebuild it.
+The reducer never sends an ACK or changes Reader cursor persistence.
+
 ## Supervise threads across hosts
 
 Starting in 0.5.1, keep the shell reader for discovery and replace each

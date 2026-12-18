@@ -66,6 +66,82 @@ the caches after a reset. Use `apply/3` when you only need the cache.
 Use the original stream to observe intermediate transitions or to advance
 a cursor. An empty change list can still correspond to a consumed chunk.
 
+## Reconcile shell and detail
+
+In 0.6.4, keep one shell catalog per environment and a separate detail
+observation per selected thread. A thread projection replaces the state
+of its own window. Applying it directly to a fresher shell cache can put
+an older run back on the board.
+
+```elixir
+opts = [host: host, message_roles: ["assistant"], snippet_length: 2_000]
+{:ok, shell_fact} = T3.Board.project({:shell, shell.threads[thread_id]}, opts)
+{:ok, detail} = T3.Board.project({:detail, projection}, opts)
+{:ok, %{row: row, evidence: evidence}} = T3.Board.reconcile(shell_fact, detail)
+
+{:ok, next} =
+  T3.Board.project({:detail, thread_events}, Keyword.put(opts, :previous, detail))
+
+{:ok, updated} = T3.Board.reconcile(shell_fact, next)
+```
+
+Rebuild the shell observation from the merged shell row when it changes.
+Keep the two sources as the next inputs. The combined row is a display
+view. Its `last_turn_at` belongs to the selected run. The broader policy
+activity times remain in `evidence.activity`. Host, thread and policy
+must agree. A deleted observation produces a nil row. Remove a thread
+from the current view when the shell removes it. Drop old detail and
+outstanding reads when starting a new membership.
+
+- A running shell run requested at 11:00Z wins over a detail run requested
+  at 10:00Z and completed at 10:10Z. A newer detail run wins in reverse.
+  Reliable ordinals take precedence when both exist. Conflicting evidence
+  or an unresolved tie keeps the shell fact with reason `:incomparable`.
+  An empty bounded window cannot clear a known run. A newer run with no
+  observed status has a nil state until that run supplies a status.
+- For the same run ID, compare sequences on supplied fields where possible.
+  A confirmed terminal status can advance a running one. A bare projection
+  has no stream sequence. Never assign it the cursor of another stream.
+- Message ordering is independent. Compare edits to one message by update
+  time and different messages by creation time, then ID. Shell previews
+  can omit creation time. An edit timestamp alone cannot order different IDs.
+- `T3.Board.Observation.field(shell_fact, :message)` distinguishes
+  `:missing`, `:filtered`, `:cleared` and `{:value, metadata}`. An explicit
+  shell clear blocks an unorderable cached preview. Old board rows cannot
+  recover presence information. Start from source data when migrating.
+
+## Prepare before transfer
+
+In a thread reader callback, measure the original stream signals, then
+prepare the chunk before sending it to another process. Use one fixed
+policy per cache and handle admission failure before acknowledging.
+
+```elixir
+signals = T3.RPC.Stream.signals(chunk)
+prepare_opts = Keyword.put(opts, :max_bytes, 262_144)
+
+with {:ok, items} <- T3.Board.prepare(chunk, prepare_opts),
+     {:ok, pending} <- T3.Board.Buffer.put(buffer, items) do
+  {:accepted, pending, signals}
+end
+```
+
+The example returns an application decision. Translate it to the Reader
+callback contract only after satisfying your persistence requirements.
+Use `Buffer.values/1` with either board reducer or the detail observation
+path. Apply the exact same host and options. Keep original inputs for
+history, cursor extraction and ACKs. Rebuild prepared caches on upgrades.
+
+Preparation accepts ordinary detail projections, wrapped snapshots and
+thread event chunks. Restore compact or deferred wire encodings first.
+Shell snapshots and enrichment stay on the shell path. Previews are
+normalized once and copied away from the source frame. Even a single
+Unicode grapheme can exceed a byte budget. The default 4 MiB limit
+applies to the entire prepared list's external term size, including
+replacement snapshots. It does not bound decoding or peak heap usage.
+On `{:error, :too_large}`, drain earlier work first and reduce locally
+or recover explicitly. Never retain a separate unmetered snapshot.
+
 ## Buffer thread updates
 
 Use one buffer per environment, subscription and connection generation.

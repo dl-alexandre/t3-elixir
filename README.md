@@ -34,6 +34,7 @@ Add the Hex dependency to your Mix project.
 
 For a Git checkout, use `{:t3, github: "dl-alexandre/t3-elixir", tag: "v0.6.3"}`.
 Local development can use `{:t3, path: "/path/to/t3-elixir"}`.
+Use the local checkout for the unreleased 0.6.4 examples below.
 
 Dependencies handle the hard parts: ConduitMCP for MCP/OAuth, Finch for HTTP,
 Mint.WebSocket for WebSocket framing, Multipart for uploads, Exile for subprocess IO/lifecycle, and ExDoc
@@ -71,6 +72,12 @@ without losing a newer edit when an older edit arrives late. See the
 For a single read, use [scoped local access](docs/AUTHENTICATION.md#one-shot-local-rpc).
 For explicit writes on an existing native connection, see
 [native thread commands](docs/THREADS.md#native-thread-commands).
+
+In 0.6.4, [reconcile separate shell and detail caches](docs/BOARD_EVENTS.md#reconcile-shell-and-detail)
+and [prepare thread chunks before transfer](docs/BOARD_EVENTS.md#prepare-before-transfer).
+The [Fleet Board example](docs/BOARD_READER.md#incremental-shell-views)
+covers incremental compaction and poll invalidation. Use
+[history windows](docs/THREADS.md#read-older-history) for older activity.
 
 ## Launch and follow a run
 

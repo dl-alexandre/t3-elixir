@@ -160,6 +160,12 @@ defmodule T3.Shell.Reducer do
     key = collection(kind)
     rows = Map.fetch!(shell, key)
 
+    row =
+      case {kind, changes} do
+        {:thread, {_, fields}} -> T3.Shell.View.trim(row, fields)
+        _ -> row
+      end
+
     if rows[id] === row do
       acc
     else
@@ -179,5 +185,6 @@ defmodule T3.Shell.Reducer do
   end
 
   defp record(nil, _), do: nil
+  defp record({changes, fields}, change), do: {[change | changes], fields}
   defp record(changes, change), do: [change | changes]
 end

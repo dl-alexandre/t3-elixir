@@ -15,9 +15,9 @@ configuration errors. Result types vary by interface:
 ```elixir
 case T3.Threads.list(client, %{"projectId" => project_id, "limit" => 10}) do
   {:ok, result} -> T3.Result.data(result)
-  {:error, %T3.Error{kind: kind, message: message}} ->
-    IO.puts(:stderr, "#{kind}: #{message}")
-    {:error, kind}
+  {:error, %T3.Error{} = error} ->
+    IO.inspect(T3.Error.safe_summary(error))
+    {:error, error.kind}
 end
 ```
 
@@ -25,6 +25,17 @@ end
 HTTP status, a CLI exit status, an RPC reason or nil. `details` retains underlying
 errors/result content and may include secrets; inspect it only in a controlled
 context. Do not assume every error has the same JSON shape.
+
+Starting in 0.6.4, `T3.Error.tags/1` and `safe_summary/1` use fixed labels.
+They exclude arbitrary codes, messages, IDs and underlying causes. Avoid
+logging the original exception, which can still include server text.
+
+For a native write, `T3.Error.outcome(error, :command)` distinguishes
+`:not_sent`, `:rejected`, `:outcome_unknown` and `:unknown`. Omit the
+context on a generic error. An authorization failure alone can also come
+from a read. Setup failure means the scoped callback never ran. A launch
+can return a rejection after changing state. Reconcile uncertain writes
+before retrying. These labels never trigger retries.
 
 ## `Pass projectId` / `target_required`
 

@@ -271,6 +271,44 @@ defmodule T3.RPC.ReaderTest do
     refute_received {:timing, ^reader, _, %{stage: :synchronize}}
   end
 
+  test "lifecycle facts follow real reader admission, busy redelivery and exhausted retries", %{
+    url: url
+  } do
+    alias T3.RPC.Subscription
+    owner = self()
+
+    spec =
+      T3.Shell.subscription_spec(
+        connect: fn -> {:ok, [url: url]} end,
+        max_reconnects: 0,
+        on_event: fn
+          {:chunk, :shell, data} ->
+            send(owner, {:offer, data})
+            if Process.put(:offered, true), do: :ok, else: {:error, :busy}
+
+          {:status, _} = event ->
+            send(owner, event)
+            :ok
+        end
+      )
+
+    start_supervised!(spec)
+    assert_receive {:status, :connected} = connected
+    {state, []} = Subscription.step(Subscription.new(stream: :shell), {0, connected})
+    assert_receive {:offer, data}
+    assert {^state, [:drain]} = Subscription.step(state, {0, :full})
+    assert_receive {:offer, ^data}
+    {state, [{:apply, ticket}]} = Subscription.step(state, {0, {:admitted, data}})
+    assert_receive {:reader_wire, socket, %{"_tag" => "Ack"}}
+    {state, []} = Subscription.step(state, {0, {:applied, ticket}})
+    assert Subscription.ready?(state)
+    send(socket, :disconnect)
+    assert_receive {:status, {:stopped, _}} = stop
+    {state, []} = Subscription.step(state, {0, stop})
+    refute Subscription.ready?(state)
+    assert state.baseline?
+  end
+
   test "reports failed connections without the endpoint or reason", %{url: url} do
     track_timing()
 

@@ -20,7 +20,7 @@ defmodule T3.Board do
   work without restoring T3's projection format first. Timestamps and statuses
   are wire strings. Snippets collapse whitespace and default to 160 graphemes.
   """
-  alias T3.Board.{Policy, Thread}
+  alias T3.Board.{Observation, Policy, Prepared, Thread}
   alias T3.Shell.Event
   @type key :: {term(), String.t()}
   @type rows :: %{optional(key()) => Thread.t()}
@@ -33,6 +33,36 @@ defmodule T3.Board do
           | {:provider_turns, boolean()}
           | {:run_selection, :all | :latest}
           | {:activity_timestamp, :latest | :completed_or_requested}
+
+  @doc """
+  Reduce ordinary thread projections and events to detached, policy-specific
+  operations before sending them to another process or `T3.Board.Buffer`.
+  The whole list must fit `:max_bytes` (default 4 MiB, external term size).
+  Use the original stream for signals, cursors and history. Use a fixed
+  `:host` and board options for both preparation and reduction.
+  """
+  @spec prepare(map() | [map()], [option() | {:max_bytes, pos_integer()}]) ::
+          {:ok, [Prepared.t()]} | {:error, atom()}
+  defdelegate prepare(values, opts), to: Prepared
+
+  @doc """
+  Observe a merged shell row or a single thread's detail inputs. Pass the
+  last detail observation in `:previous` when applying incremental events.
+  See `T3.Board.Observation` for field presence and ordering evidence.
+  """
+  @spec project({:shell, map()} | {:detail, map() | [map()]}, [
+          option() | {:previous, Observation.t()} | {:max_bytes, pos_integer()}
+        ]) ::
+          {:ok, Observation.t()} | {:error, atom()}
+  defdelegate project(source, opts), to: Observation
+
+  @doc """
+  Combine observations without changing either source cache. Unprovable
+  ordering retains the shell fact. A deletion returns a nil row.
+  """
+  @spec reconcile(Observation.t(), Observation.t()) ::
+          {:ok, %{row: Thread.t() | nil, evidence: map()}} | {:error, atom()}
+  defdelegate reconcile(shell, detail), to: T3.Board.Reconcile
 
   @doc """
   Compact adjacent complete message edits for final board reduction.
@@ -116,7 +146,7 @@ defmodule T3.Board do
 
     Enum.flat_map(List.wrap(values), fn item ->
       item
-      |> decode()
+      |> decode(host, opts)
       |> operations(opts, fn _id -> %Thread{} end)
       |> Enum.map(fn
         {:upsert, patch} -> {:upsert, struct(Thread, Map.put(patch, :host, host))}
@@ -126,7 +156,7 @@ defmodule T3.Board do
   end
 
   defp apply_item(acc, item, host, opts) do
-    item = decode(item)
+    item = decode(item, host, opts)
 
     {rows, touched} =
       if item == :reset or match?({:snapshot, _}, item),
@@ -155,6 +185,11 @@ defmodule T3.Board do
   defp touch(%MapSet{} = touched, key), do: MapSet.put(touched, key)
   defp touch(mode, _key), do: mode
 
+  defp decode(%Prepared{} = prepared, host, opts),
+    do: {:prepared, Prepared.operations!(prepared, host, opts)}
+
+  defp decode(item, _, _), do: decode(item)
+
   defp decode(:reset), do: :reset
   defp decode({:put, :thread, id, %{"id" => id} = row}), do: {:thread, row}
   defp decode({:delete, :thread, _} = deletion), do: deletion
@@ -173,16 +208,19 @@ defmodule T3.Board do
     do: shell_row(thread, opts, lookup.(id))
 
   defp operations({:delete, :thread, id}, _, _), do: [{:delete, id}]
-  defp operations({:detail, item}, opts, _), do: operations(item, opts)
+  defp operations({:prepared, operations}, _, _), do: operations
+  defp operations({:detail, item}, opts, _), do: elem(detail(item, opts), 0)
   defp operations(_, _, _), do: []
 
-  defp operations(%{"kind" => "snapshot", "projection" => projection}, opts),
-    do: operations(projection, opts)
+  # Preparation uses exactly the raw projection selection and event patches.
+  @doc false
+  def detail(%{"kind" => "snapshot", "projection" => projection}, opts),
+    do: detail(projection, opts)
 
-  defp operations(%{"thread" => thread} = projection, opts) do
+  def detail(%{"thread" => thread} = projection, opts) do
     case thread_patch(thread) do
       {:delete, id} ->
-        [{:delete, id}]
+        {[{:delete, id}], %{}, %{}}
 
       {:upsert, patch} ->
         runs = Map.get(projection, "runs", [])
@@ -216,12 +254,18 @@ defmodule T3.Board do
           |> Map.put(:last_turn_at, latest(times))
           |> Map.put(:last_message_snippet, snippet(message["text"], opts))
 
-        [{:upsert, patch}]
+        {[{:upsert, patch}], newest_run, message}
     end
   end
 
-  defp operations(%{"kind" => "event", "event" => event}, opts), do: event(event, opts)
-  defp operations(_, _opts), do: []
+  def detail(%{"kind" => "event", "event" => event}, opts) when is_map(event) do
+    payload = event["payload"] || %{}
+    run = if event["type"] in ["run.created", "run.updated"], do: payload, else: %{}
+    message = if event["type"] == "message.updated", do: payload, else: %{}
+    {event(event, opts), run, message}
+  end
+
+  def detail(_, _opts), do: {[], %{}, %{}}
 
   @latest_run_times ~w(latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
 
@@ -379,6 +423,7 @@ defmodule T3.Board do
     |> String.replace(~r/\s+/u, " ")
     |> String.trim()
     |> String.slice(0, opts.snippet_length)
+    |> :binary.copy()
   end
 
   defp newest_run([], _), do: %{}
@@ -391,9 +436,10 @@ defmodule T3.Board do
 
   defp newest_run(runs, _), do: Enum.max_by(runs, &Map.get(&1, "ordinal", 0))
 
-  defp turn_time(value, %{completed: true}), do: value["completedAt"] || value["requestedAt"]
+  @doc false
+  def turn_time(value, %{completed: true}), do: value["completedAt"] || value["requestedAt"]
 
-  defp turn_time(value, _),
+  def turn_time(value, _),
     do: latest(Enum.map(~w(requestedAt workStartedAt startedAt completedAt), &value[&1]))
 
   defp run_meta(run),

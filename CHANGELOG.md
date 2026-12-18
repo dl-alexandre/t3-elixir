@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.6.4 — Unreleased
+
+- Keep separate shell and detail observations with `T3.Board.project/2`.
+  Use `reconcile/2` to select run and message evidence independently.
+  An older detail window can no longer override a provably newer shell
+  run when using this opt-in path.
+- Prepare detached, policy-bound thread inputs with `T3.Board.prepare/2`.
+  Both board reducers and the existing buffer accept them. Ordinary
+  snippets also release their backing message binary.
+- Compact changed shell rows with `T3.Shell.apply_with_changes/3`.
+  Choose a board view or omit message previews in a metadata view.
+- Track subscription progress and invalidate late polls with the pure
+  `T3.RPC.Subscription` reducer. Existing Reader callbacks are unchanged.
+- Classify command outcomes and produce bounded diagnostic fields with
+  `T3.Error.outcome/1`, `tags/1` and `safe_summary/1`.
+- Read one history window at a time with `T3.Thread.History`. Inspect
+  pending requests observed in a projection with
+  `T3.Thread.Request.from_projection/1`. Coverage remains explicit.
+
 ## 0.6.3 — 2026-12-17
 
 - Preserve board ordering across chunks with `T3.Board.compact/1` and

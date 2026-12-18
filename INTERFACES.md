@@ -230,6 +230,13 @@ callback. Reader timing events cover setup and initial synchronization.
 `T3.Shell.compact/2` process received data locally. `T3.Thread.path/2` and
 `T3.Thread.hosted_url/3` build hosted links without a server call.
 
+The 0.6.4 board preparation and reconciliation helpers, shell views,
+`T3.RPC.Subscription`, request observations and error summaries are
+local operations. `T3.Thread.History.open/3` calls the HTTP bounded
+snapshot route. `next/2` uses the HTTP history route for older pages.
+The peer-link history method requires its own context. Neither native
+history nor a bounded projection proves a complete pending roster.
+
 Use a permitted environment access token or a single-use RPC ticket from
 `T3.HTTP.Auth.web_socket_ticket_for(http, "rpc")`. MCP OAuth client tokens are
 rejected by T3 on this surface. TLS/loopback policy and token redaction apply.

@@ -23,6 +23,28 @@ defmodule T3.Thread.Request do
   @input ~w(user_input permission command file-read file-change mcp-elicitation)
 
   @doc """
+  Read observed pending requests from a bounded thread projection. No
+  answers, provider handles or feedback are returned. Absence in this
+  window leaves global pending status unknown. Use `from_shell/1` for
+  explicit clears, counts, blocking flags and lifecycle interpretation.
+  """
+  @spec from_projection(map()) :: %{
+          pending: true | :unknown,
+          requests: [t()],
+          coverage: :partial | :unknown
+        }
+  def from_projection(%{"runtimeRequests" => requests}) when is_list(requests) do
+    pending =
+      for %{"id" => id, "status" => "pending"} = row <- requests, is_binary(id) and id != "" do
+        %__MODULE__{id: id, pending: true, kind: row["kind"], created_at: row["createdAt"]}
+      end
+
+    %{pending: if(pending == [], do: :unknown, else: true), requests: pending, coverage: :partial}
+  end
+
+  def from_projection(%{}), do: %{pending: :unknown, requests: [], coverage: :unknown}
+
+  @doc """
   Interpret the merged shell row. Explicit clears, a zero count and ordinary
   requests left over from ended runs are treated as absent. A user-only link
   card can outlive its run. T3 summarizes link and secret cards identically.

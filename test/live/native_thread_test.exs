@@ -30,13 +30,25 @@ defmodule T3.Live.NativeThreadTest do
                exercise_commands(rpc, project, thread)
              end)
 
+    if token = System.get_env("T3_LIVE_ENVIRONMENT_TOKEN") do
+      http = T3.HTTP.new(base_url: opts[:base_url], token: token)
+
+      for view <- [:activity, :work, :conversation] do
+        assert {:ok, window} = T3.Thread.History.open(http, thread, view: view)
+        assert window.projection["thread"]["id"] == thread
+        assert window.coverage == :view_exhausted
+        assert :done = T3.Thread.History.next(http, window)
+      end
+    end
+
     assert :ok =
              LocalAuth.with_rpc(opts, fn rpc ->
                items =
                  initial_items(rpc, "orchestration.subscribeThread", %{"threadId" => thread})
 
                assert {0, :thread_snapshot} in Stream.signals(items)
-               assert {:ok, buffer} = Board.Buffer.put(Board.Buffer.new(), items)
+               assert {:ok, prepared} = Board.prepare(items, host: :disposable)
+               assert {:ok, buffer} = Board.Buffer.put(Board.Buffer.new(), prepared)
                rows = Board.apply(%{}, Board.Buffer.values(buffer), host: :disposable)
                assert rows == Board.apply(%{}, items, host: :disposable)
                assert Map.has_key?(rows, {:disposable, thread})
